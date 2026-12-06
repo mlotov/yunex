@@ -1,0 +1,39 @@
+name: Обращение правообладателя
+description: Запрос на удаление материала или источника
+title: "[takedown] "
+labels: ["takedown"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Обращение рассматривается в течение 72 часов. Порядок описан в
+        [TAKEDOWN.md](https://github.com/mlotov/yunex/blob/main/TAKEDOWN.md).
+        Не прикладывайте паспортные данные и другие личные документы — достаточно
+        краткого подтверждения прав.
+  - type: textarea
+    id: material
+    attributes:
+      label: Произведение или материал
+      description: Что именно затронуто
+    validations:
+      required: true
+  - type: textarea
+    id: location
+    attributes:
+      label: Где находится
+      description: Файл/строка в репозитории либо внешний источник, на который ссылается приложение
+    validations:
+      required: true
+  - type: textarea
+    id: rights
+    attributes:
+      label: Подтверждение прав
+      description: Кратко — на каком основании вы действуете
+    validations:
+      required: true
+  - type: textarea
+    id: action
+    attributes:
+      label: Требуемые действия
+    validations:
+      required: false
