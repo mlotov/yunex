@@ -1,0 +1,69 @@
+{
+  "name": "yunex",
+  "version": "0.2.0",
+  "description": "Компаньон для Яндекс Музыки: восстановление цензурированных треков",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "node tools/pack.js",
+    "dist": "electron-builder --win nsis --x64",
+    "dist:dir": "electron-builder --win --x64 --dir",
+    "check": "node --check main.js && node --check launcher/cdp.js && node --check launcher/client.js && node --check launcher/bundle.js"
+  },
+  "author": "Yunex",
+  "license": "ISC",
+  "type": "commonjs",
+  "build": {
+    "appId": "com.yunex.desktop",
+    "productName": "Yunex",
+    "copyright": "Yunex",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "launcher/**/*",
+      "inject/**/*",
+      "assets/icon.png",
+      "README.md",
+      "package.json"
+    ],
+    "asar": true,
+    "compression": "maximum",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "Yunex-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Yunex",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "artifactName": "Yunex-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}
