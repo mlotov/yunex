@@ -472,11 +472,22 @@ export function installUi(Y) {
     mirrors.append(el('span', null, 'Зеркала'));
     const refresh = el('button', 'tool refresh', 'Обновить базу');
     refresh.type = 'button';
+    const version = el('button', 'tool version', 'Проверить версию');
+    version.type = 'button';
     anti.addEventListener('click', () => Y.settings.set({ enabled: !Y.settings.all().enabled }));
     mirrors.addEventListener('click', () => Y.settings.set({ mirrors: !Y.settings.all().mirrors }));
     refresh.addEventListener('click', () => refreshBase(refresh));
-    bar.append(anti, mirrors, refresh);
-    return { bar, anti, refresh, mirrors };
+    version.addEventListener('click', () => {
+      const check = /** @type {any} */ (globalThis).__yunexCheckUpdates;
+      if (typeof check === 'function') {
+        check('panel');
+        setStatus('Проверяю версию…');
+      } else {
+        setStatus('Проверка версии доступна только в приложении Yunex');
+      }
+    });
+    bar.append(anti, mirrors, refresh, version);
+    return { bar, anti, refresh, mirrors, version };
   }
   async function refreshBase(button) {
     if (button.disabled) return;

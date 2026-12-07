@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { createAppSettings, DEFAULTS } = require('../launcher/appSettings.js');
 const { buildBundle } = require('../launcher/bundle.js');
 const { pageTarget, portFree, pickPort } = require('../launcher/client.js');
+const { compareVersions, fetchLatestRelease } = require('../launcher/updates.js');
 const config = require('../launcher/config.js');
 
 function tempDir() {
@@ -65,4 +66,45 @@ test('порт выбирается из диапазона и свободен'
   const legacy = port >= config.LEGACY_PORT_MIN && port < config.LEGACY_PORT_MAX;
   assert.ok(random || legacy, `unexpected port ${port}`);
   assert.equal(await portFree(port), true);
+});
+test('compareVersions: семантика версий', () => {
+  assert.equal(compareVersions('0.2.1', '0.2.0'), 1);
+  assert.equal(compareVersions('v0.2.1', '0.2.1'), 0);
+  assert.equal(compareVersions('0.2', '0.2.0'), 0);
+  assert.equal(compareVersions('0.10.0', '0.9.9'), 1);
+  assert.equal(compareVersions('1.0.0', '1.0.1'), -1);
+  assert.equal(compareVersions('0.2.1-beta', '0.2.1'), 0);
+});
+
+test('fetchLatestRelease: разбирает релиз GitHub и проверяет ошибки', async () => {
+  const ok = await fetchLatestRelease({
+    fetchImpl: async (url) => {
+      assert.match(url, /api\.github\.com\/repos\/mlotov\/yunex\/releases\/latest/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'v0.2.2',
+          name: 'Yunex 0.2.2',
+          html_url: 'https://github.com/mlotov/yunex/releases/tag/v0.2.2',
+        }),
+      };
+    },
+  });
+  assert.equal(ok.version, '0.2.2');
+  assert.equal(ok.url, 'https://github.com/mlotov/yunex/releases/tag/v0.2.2');
+
+  await assert.rejects(
+    fetchLatestRelease({
+      fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({}) }),
+    }),
+    /HTTP 403/,
+  );
+
+  await assert.rejects(
+    fetchLatestRelease({
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    }),
+    /tag_name/,
+  );
 });

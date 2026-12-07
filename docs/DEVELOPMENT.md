@@ -48,6 +48,7 @@ launcher/
   tray.js               меню и статус трея
   appSettings.js        настройки приложения (JSON в userData)
   bundle.js             чтение собранного бандла
+  updates.js            сравнение версий и последний релиз GitHub
 inject/
   index.js              точка входа бандла (ES-модули)
   settings.js           настройки страницы

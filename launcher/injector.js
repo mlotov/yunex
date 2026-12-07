@@ -25,12 +25,13 @@ function describeException(details) {
 class Injector {
   /**
    * @param {{bundle: {id: string, code: string}, log: Function,
-   *   onInjected?: () => void}} options
+   *   onInjected?: () => void, onCheckUpdates?: () => void}} options
    */
   constructor(options) {
     this.bundle = options.bundle;
     this.log = options.log;
     this.onInjected = options.onInjected || (() => {});
+    this.onCheckUpdates = options.onCheckUpdates || (() => {});
     /** @type {InstanceType<typeof import('./cdp').Cdp>|null} */
     this.cdp = null;
     this.scriptId = null;
@@ -57,6 +58,8 @@ class Injector {
     });
     await cdp.send('Page.enable').catch(() => {});
     await cdp.send('Runtime.enable').catch(() => {});
+    // Кнопка панели «Проверить версию» вызывает эту функцию из страницы.
+    await cdp.send('Runtime.addBinding', { name: '__yunexCheckUpdates' }).catch(() => {});
     this.wireEvents(cdp);
     await this.registerBundle();
     await this.inject('attach');
@@ -80,6 +83,13 @@ class Injector {
     });
     cdp.on('Runtime.exceptionThrown', (p) => {
       this.log('[page:exception]', describeException(p?.exceptionDetails));
+    });
+    cdp.on('Runtime.bindingCalled', (p) => {
+      if (p?.name !== '__yunexCheckUpdates') return;
+      this.log('check updates requested from panel');
+      Promise.resolve()
+        .then(() => this.onCheckUpdates())
+        .catch((e) => this.log('update check failed:', e.message));
     });
   }
 

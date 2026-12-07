@@ -7,7 +7,7 @@
  * Логика клиента — launcher/clientManager.js, CDP — launcher/injector.js.
  */
 const path = require('path');
-const { app, dialog, clipboard, Notification, globalShortcut } = require('electron');
+const { app, dialog, clipboard, Notification, globalShortcut, shell } = require('electron');
 
 const config = require('./launcher/config');
 const { initLog, log, logPath } = require('./launcher/log');
@@ -52,51 +52,69 @@ function notify(body) {
   }
 }
 
-const UPDATE_URL = 'https://api.github.com/repos/mlotov/yunex/releases/latest';
+const { compareVersions, fetchLatestRelease } = require('./launcher/updates');
 
-/** Сравнение версий вида 1.2.3 (без prerelease). */
-function compareVersions(a, b) {
-  const pa = String(a)
-    .replace(/^v/i, '')
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0);
-  const pb = String(b)
-    .replace(/^v/i, '')
-    .split('.')
-    .map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] || 0) - (pb[i] || 0);
-    if (diff) return diff > 0 ? 1 : -1;
-  }
-  return 0;
-}
-
-/** Проверка релизов на GitHub. Только при включённой настройке, раз в сутки. */
+/**
+ * Проверка релизов на GitHub.
+ * Автоматическая — только при включённой настройке; ручная (кнопка/трей) — всегда.
+ * @param {boolean} [manual]
+ */
 async function checkForUpdates(manual = false) {
-  if (!appSettings?.get('checkUpdates')) {
-    if (manual) notify('Проверка обновлений выключена в меню трея');
-    return;
-  }
+  if (!manual && !appSettings?.get('checkUpdates')) return;
   try {
-    const res = await fetch(UPDATE_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `${config.APP_NAME}/${app.getVersion()}`,
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    const latest = String(data?.tag_name || '');
-    if (latest && compareVersions(latest, app.getVersion()) > 0) {
-      notify(`Доступна версия ${latest}: github.com/mlotov/yunex/releases`);
-    } else if (manual) {
-      notify('Установлена последняя версия');
+    const latest = await fetchLatestRelease();
+    const current = app.getVersion();
+    const diff = compareVersions(latest.version, current);
+    log('update check:', current, '→ GitHub', latest.version);
+    if (diff > 0) {
+      if (manual) await offerUpdate(latest);
+      else notify(`Доступна версия ${latest.version}: ${latest.url}`);
+      return;
     }
-    log('update check ok, latest', latest || '—');
+    if (manual) {
+      await dialog.showMessageBox({
+        type: 'info',
+        title: 'Yunex',
+        message:
+          diff === 0 ? `Установлена последняя версия ${current}` : `Установлена версия ${current}`,
+        detail:
+          diff === 0
+            ? 'Обновление не требуется.'
+            : `На GitHub опубликована ${latest.version}, ваша сборка новее.`,
+        buttons: ['OK'],
+      });
+    }
   } catch (e) {
     log('update check failed:', e.message);
-    if (manual) notify('Не удалось проверить обновления');
+    if (manual) {
+      await dialog.showMessageBox({
+        type: 'error',
+        title: 'Yunex',
+        message: 'Не удалось проверить обновления',
+        detail: `${e.message}\n\nПроверьте подключение к сети или откройте страницу релизов вручную.`,
+        buttons: ['OK'],
+      });
+    }
+  }
+}
+
+/** Предложить скачать новую версию и открыть страницу релиза. */
+async function offerUpdate(latest) {
+  const res = await dialog.showMessageBox({
+    type: 'info',
+    title: 'Yunex',
+    message: `Доступна версия ${latest.version}`,
+    detail: `Сейчас установлена ${app.getVersion()}.\nОткрыть страницу загрузки установщика?`,
+    buttons: ['Скачать', 'Позже'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (res.response === 0) {
+    try {
+      await shell.openExternal(latest.url);
+    } catch (e) {
+      log('open release page failed:', e.message);
+    }
   }
 }
 
@@ -161,6 +179,7 @@ function buildApp() {
     onInjected: () => {
       trayApi?.syncFromPage();
     },
+    onCheckUpdates: () => checkForUpdates(true),
   });
 
   manager = new ClientManager({
@@ -204,6 +223,8 @@ function buildApp() {
         appSettings.set({ checkUpdates: value });
         if (value) checkForUpdates(true).catch(() => {});
       },
+      checkUpdates: () =>
+        checkForUpdates(true).catch((e) => log('update check failed:', e.message)),
     },
   });
 
