@@ -55,7 +55,7 @@ function createAppSettings(options) {
     return { ...values };
   }
 
-  return { all: () => ({ ...values }), get: (key) => values[key], set, file, defaults: DEFAULTS };
+  return { all: () => ({ ...values }), get: (key) => values[key], set };
 }
 
 module.exports = { createAppSettings, DEFAULTS };

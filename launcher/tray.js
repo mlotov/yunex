@@ -137,11 +137,7 @@ function createTray(options) {
     tray,
     rebuild,
     update,
-    setTooltip,
     syncFromPage,
-    get mirrors() {
-      return mirrors;
-    },
   };
 }
 

@@ -3,7 +3,7 @@
 const DRAG_THRESHOLD = 8;
 const POS_KEY = 'ymu:ui:pos:v1';
 
-export const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
+const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
 
 /**
  * @param {{host: HTMLElement, getPanel: () => HTMLElement|null}} options

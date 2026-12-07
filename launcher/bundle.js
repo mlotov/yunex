@@ -34,4 +34,4 @@ ${body}
   return { id, code };
 }
 
-module.exports = { buildBundle, BUNDLE_FILE };
+module.exports = { buildBundle };

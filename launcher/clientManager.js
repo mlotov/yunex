@@ -58,6 +58,7 @@ class ClientManager {
     this.lastAttachTry = 0;
     this.lastStatusQuery = 0;
     this.lastHref = '';
+    this.lastStatusKey = '';
   }
 
   get connected() {
@@ -68,7 +69,16 @@ class ClientManager {
     if (this.state === next) return;
     this.log(`state ${this.state} → ${next}`);
     this.state = next;
-    this.onStatus(this.status());
+    this.notifyStatus();
+  }
+
+  /** Трей и меню пересобираются только при реальном изменении состояния. */
+  notifyStatus() {
+    const status = this.status();
+    const key = JSON.stringify(status);
+    if (key === this.lastStatusKey) return;
+    this.lastStatusKey = key;
+    this.onStatus(status);
   }
 
   status() {
@@ -79,7 +89,6 @@ class ClientManager {
       exe: this.exe || '',
       version: this.version,
       catalog: this.catalog,
-      log: '',
     };
   }
 
@@ -177,7 +186,7 @@ class ClientManager {
     }
     this.log('client ready, URL', this.lastHref);
     this.setState(State.INJECTED);
-    this.onStatus(this.status());
+    this.notifyStatus();
     return true;
   }
 
@@ -292,7 +301,7 @@ class ClientManager {
       }
       this.updateCatalog(st.catalog);
       this.setState(State.INJECTED);
-      this.onStatus(this.status());
+      this.notifyStatus();
     } finally {
       this.busy = false;
     }

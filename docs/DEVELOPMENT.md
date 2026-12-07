@@ -24,7 +24,7 @@ npm start
 |---|---|
 | `npm run build:inject` | esbuild → `inject/dist/bundle.js` (IIFE + inline sourcemap) |
 | `npm run check` | `node --check` по всем JS-файлам + сборка и разбор бандла |
-| `npm test` | `node --test test/` — core, каталог, CDP, настройки, бандл |
+| `npm test` | `node --test` — core, каталог, CDP, настройки, бандл |
 | `npm run lint` | ESLint (flat config) |
 | `npm run format` | Prettier |
 | `npm run typecheck` | `tsc --noEmit` для launcher и inject (JSDoc/`checkJs`) |

@@ -4,7 +4,7 @@
  * испорченное значение из прошлой версии не должно ломать запуск.
  */
 
-export const SETTINGS_KEY = 'ymu:settings:v1';
+const SETTINGS_KEY = 'ymu:settings:v1';
 
 /** @typedef {{enabled: boolean, mirrors: boolean}} SettingsValues */
 
@@ -49,17 +49,6 @@ export function createSettings(options = {}) {
     }
   }
 
-  /** Chrome-подобный API: get()/get(['a'])/get({a: default}) → Promise. */
-  function get(keys) {
-    if (keys == null) return Promise.resolve({ ...values });
-    const out = {};
-    if (Array.isArray(keys)) for (const k of keys) out[k] = values[k];
-    else if (typeof keys === 'string') out[keys] = values[keys];
-    else if (typeof keys === 'object')
-      for (const k of Object.keys(keys)) out[k] = values[k] === undefined ? keys[k] : values[k];
-    return Promise.resolve(out);
-  }
-
   /** @param {Partial<SettingsValues>} patch */
   function set(patch) {
     const changes = {};
@@ -86,5 +75,5 @@ export function createSettings(options = {}) {
     return () => listeners.delete(fn);
   }
 
-  return { get, set, onChange, all: () => ({ ...values }), defaults: DEFAULTS };
+  return { set, onChange, all: () => ({ ...values }) };
 }

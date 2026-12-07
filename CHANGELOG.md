@@ -3,6 +3,21 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [SemVer](https://semver.org/lang/ru/).
 
+## [0.2.2] — 2026-12-07
+
+### Код и сборка
+
+- Внутренняя чистка без изменения поведения: удалены неиспользуемые экспорты
+  (`BUNDLE_TITLE`, `WAIT_ATTACH_MS`, `BUNDLE_FILE`, `rotate`, `jsonList`,
+  `readPortFile`, `defaults`, `file`, `setTooltip` и др.).
+- `searchIndex` переиспользует общий индекс и `searchPrepared` вместо копии
+  логики; `createPlayer` импортирует нужный хелпер напрямую.
+- Удалён неиспользуемый Chrome-подобный `settings.get()` и фасады
+  `uiSearch`/`uiPlay`; `__YMU.ui.search()` и `__YMU.ui.play()` продолжают
+  работать.
+- Трей и меню пересобираются только при реальном изменении статуса.
+- Внедряемый бандл уменьшился примерно на 6,5 КБ.
+
 ## [0.2.1] — 2026-12-07
 
 ### Безопасность

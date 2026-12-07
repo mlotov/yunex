@@ -219,7 +219,6 @@ async function findAttachablePort(options = {}) {
 
 module.exports = {
   sleep,
-  jsonList,
   pageTarget,
   portFree,
   pickPort,
@@ -229,7 +228,6 @@ module.exports = {
   stopClient,
   clientVersion,
   writePort,
-  readPortFile,
   findAttachablePort,
   defaultDataDir,
 };

@@ -71,4 +71,4 @@ function logPath() {
   return file;
 }
 
-module.exports = { initLog, log, logPath, rotate };
+module.exports = { initLog, log, logPath };

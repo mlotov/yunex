@@ -443,31 +443,7 @@ function searchNorm(v) {
 }
 
 function searchIndex(records, query) {
-  const q = searchNorm(query);
-  const terms = q.split(' ').filter(Boolean);
-  return records
-    .map((r) => {
-      if (!q) return r.synthetic && r.title ? { r, score: 1 } : null;
-      if (r.id === q) return { r, score: 10000 };
-      const title = searchNorm(r.title);
-      const artist = searchNorm(r.artists);
-      const full = title + ' ' + artist;
-      if (!terms.every((t) => full.includes(t))) return null;
-      const score =
-        (title === q ? 1000 : title.startsWith(q) ? 300 : title.includes(q) ? 100 : 0) +
-        (artist === q ? 180 : artist.includes(q) ? 70 : 0) +
-        terms.reduce((s, t) => s + (title.includes(t) ? 10 : 0), 0) +
-        (r.synthetic ? 4 : 0);
-      return r.title ? { r, score } : null;
-    })
-    .filter(Boolean)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.r.title.localeCompare(b.r.title, 'ru') ||
-        a.r.id.localeCompare(b.r.id),
-    )
-    .map((x) => x.r);
+  return searchPrepared(buildSearchIndex(records), query);
 }
 
 /**
@@ -510,23 +486,6 @@ function searchPrepared(items, query) {
     .map((x) => x.r);
 }
 
-const core = Object.freeze({
-  id,
-  synthetic,
-  allowedUrl,
-  audioUrl,
-  catalog,
-  projectIndex,
-  projectCatalog,
-  v2Catalog,
-  markdownNames,
-  mergeCatalog,
-  searchIndex,
-  searchPrepared,
-  buildSearchIndex,
-  searchNorm,
-});
-
 export {
   id,
   synthetic,
@@ -543,4 +502,3 @@ export {
   buildSearchIndex,
   searchNorm,
 };
-export default core;

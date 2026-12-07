@@ -255,5 +255,5 @@ export function createNative(options = {}) {
     return { found: !!find(), cached: !!cached };
   }
 
-  return { play, toggle, pause, state, seek, volume, reload, find, metaFor, status };
+  return { play, toggle, pause, state, seek, volume, reload, status };
 }

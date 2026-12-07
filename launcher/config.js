@@ -20,13 +20,10 @@ module.exports = Object.freeze({
   REATTACH_MS: 10000,
   STATUS_EVERY_MS: 10000,
   WAIT_PAGE_MS: 45000,
-  WAIT_ATTACH_MS: 20000,
   RELOAD_COOLDOWN_MS: 15000,
   CLIENT_STOP_WAIT_MS: 4000,
 
   LOG_MAX_BYTES: 2 * 1024 * 1024,
   LOG_FILE: 'yunex.log',
   PORT_FILE: 'port.json',
-
-  BUNDLE_TITLE: 'Yunex',
 });

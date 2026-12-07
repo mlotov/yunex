@@ -4,13 +4,13 @@
  * responseTime, url}. Патчим только ресурсы file-info; остальной загрузчик
  * клиента не трогаем.
  */
+import { id as trackId } from './vendor/core.js';
 
 /**
- * @param {{core: any, catalog: any, fast: any,
+ * @param {{catalog: any, fast: any,
  *   window?: any, document?: Document}} options
  */
 export function createPlayer(options) {
-  const C = options.core;
   const catalogApi = options.catalog;
   const fast = options.fast;
   const win = options.window ?? globalThis;
@@ -74,7 +74,7 @@ export function createPlayer(options) {
 
     const single = async function (...args) {
       const request = args[0] || {};
-      const key = C.id(request.trackId);
+      const key = trackId(request.trackId);
       if (nativeId(key)) {
         let url = null;
         try {
@@ -103,7 +103,7 @@ export function createPlayer(options) {
     if (originalBatch) {
       const batch = async function (...args) {
         const request = args[0] || {};
-        const ids = Array.isArray(request.trackIds) ? request.trackIds.map((x) => C.id(x)) : [];
+        const ids = Array.isArray(request.trackIds) ? request.trackIds.map((x) => trackId(x)) : [];
         if (!enabled || !ids.some(nativeId)) return Reflect.apply(originalBatch, this, args);
         let result;
         try {
@@ -130,7 +130,7 @@ export function createPlayer(options) {
         if (!urls.size) return result;
         let changed = false;
         const next = list.map((entry) => {
-          const key = C.id(entry && entry.trackId);
+          const key = trackId(entry && entry.trackId);
           const url = urls.get(key);
           if (!url) return entry;
           changed = true;

@@ -507,7 +507,5 @@ export function createCatalog(options) {
     search,
     url,
     onChange,
-    /** Только для диагностики/тестов. */
-    _cache: () => cache,
   };
 }

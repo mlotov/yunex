@@ -54,4 +54,4 @@ async function fetchLatestRelease(options = {}) {
   };
 }
 
-module.exports = { compareVersions, fetchLatestRelease, UPDATE_URL, RELEASES_URL };
+module.exports = { compareVersions, fetchLatestRelease };
