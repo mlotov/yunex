@@ -9,7 +9,8 @@ const config = require('./config');
  * @param {{manager: any, settings: any, log: Function, actions: {
  *   openPanel: Function, refreshCatalog: Function, restart: Function,
  *   showStatus: Function, copyDiagnostics: Function, shutdown: Function,
- *   toggleAutoStart: Function, toggleStartWithApp: Function}}} options
+ *   toggleAutoStart: Function, toggleStartWithApp: Function,
+ *   toggleCheckUpdates: Function}}} options
  */
 function createTray(options) {
   const { manager, settings, actions, log } = options;
@@ -78,6 +79,15 @@ function createTray(options) {
         checked: settings.get('autoStart') === true,
         click: (item) => {
           actions.toggleAutoStart(item.checked);
+          rebuild();
+        },
+      },
+      {
+        label: 'Проверять обновления',
+        type: 'checkbox',
+        checked: settings.get('checkUpdates') === true,
+        click: (item) => {
+          actions.toggleCheckUpdates(item.checked);
           rebuild();
         },
       },

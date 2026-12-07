@@ -52,6 +52,59 @@ function notify(body) {
   }
 }
 
+const UPDATE_URL = 'https://api.github.com/repos/mlotov/yunex/releases/latest';
+
+/** Сравнение версий вида 1.2.3 (без prerelease). */
+function compareVersions(a, b) {
+  const pa = String(a)
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = String(b)
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+/** Проверка релизов на GitHub. Только при включённой настройке, раз в сутки. */
+async function checkForUpdates(manual = false) {
+  if (!appSettings?.get('checkUpdates')) {
+    if (manual) notify('Проверка обновлений выключена в меню трея');
+    return;
+  }
+  try {
+    const res = await fetch(UPDATE_URL, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `${config.APP_NAME}/${app.getVersion()}`,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const latest = String(data?.tag_name || '');
+    if (latest && compareVersions(latest, app.getVersion()) > 0) {
+      notify(`Доступна версия ${latest}: github.com/mlotov/yunex/releases`);
+    } else if (manual) {
+      notify('Установлена последняя версия');
+    }
+    log('update check ok, latest', latest || '—');
+  } catch (e) {
+    log('update check failed:', e.message);
+    if (manual) notify('Не удалось проверить обновления');
+  }
+}
+
+function scheduleUpdateChecks() {
+  setTimeout(() => checkForUpdates().catch(() => {}), 30 * 1000).unref?.();
+  setInterval(() => checkForUpdates().catch(() => {}), 24 * 60 * 60 * 1000).unref?.();
+}
+
 function formatStatus(diag) {
   const page = diag.page || {};
   const catalog = page.catalog || {};
@@ -128,6 +181,7 @@ function buildApp() {
     log,
   });
   applyAutoStart(appSettings.get('autoStart'));
+  scheduleUpdateChecks();
 
   trayApi = createTray({
     manager,
@@ -145,6 +199,10 @@ function buildApp() {
       toggleAutoStart: (value) => {
         appSettings.set({ autoStart: value });
         applyAutoStart(value);
+      },
+      toggleCheckUpdates: (value) => {
+        appSettings.set({ checkUpdates: value });
+        if (value) checkForUpdates(true).catch(() => {});
       },
     },
   });

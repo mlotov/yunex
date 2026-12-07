@@ -11,6 +11,8 @@ const DEFAULTS = Object.freeze({
   notifications: true,
   /** Автозапуск Yunex при входе в Windows. */
   autoStart: false,
+  /** Проверять новые релизы на GitHub (не чаще раза в сутки). */
+  checkUpdates: false,
 });
 
 /**
