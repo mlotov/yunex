@@ -230,3 +230,19 @@ test('search и url отдают данные из кэша', async () => {
   assert.equal(res.results[0].id, '111');
   assert.equal(h.calls.length, 0);
 });
+
+test('search поддерживает offset/limit для кнопки «Показать ещё»', async () => {
+  const h = harness();
+  await h.catalog.load();
+
+  const first = await h.catalog.search('а', { offset: 0, limit: 2 });
+  assert.equal(first.total, 3);
+  assert.equal(first.offset, 0);
+  assert.equal(first.results.length, 2);
+
+  const second = await h.catalog.search('а', { offset: 2, limit: 2 });
+  assert.equal(second.offset, 2);
+  assert.equal(second.results.length, 1);
+  const ids = new Set([...first.results, ...second.results].map((r) => String(r.id)));
+  assert.equal(ids.size, 3);
+});

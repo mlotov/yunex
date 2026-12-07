@@ -462,10 +462,17 @@ export function createCatalog(options) {
     };
   }
 
-  async function search(query) {
+  /**
+   * Поиск по каталогу с пагинацией.
+   * @param {string} query
+   * @param {{offset?: number, limit?: number}} [options]
+   */
+  async function search(query, options = {}) {
     if (typeof query !== 'string' || query.length > 320)
       return { ok: false, results: [], total: 0, error: 'Некорректный запрос' };
     if (!enabled()) return { ok: true, enabled: false, results: [], total: 0 };
+    const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(options.limit) || 50)));
     const cat = await ensure();
     if (!enabled()) return { ok: true, enabled: false, results: [], total: 0 };
     const matches = C.searchPrepared(cat.searchItems || [], query);
@@ -473,13 +480,16 @@ export function createCatalog(options) {
       ok: true,
       enabled: true,
       total: matches.length,
-      results: matches.slice(0, 60).map(({ id, title, artists, synthetic, durationMs }) => ({
-        id,
-        title,
-        artists,
-        synthetic,
-        durationMs,
-      })),
+      offset,
+      results: matches
+        .slice(offset, offset + limit)
+        .map(({ id, title, artists, synthetic, durationMs }) => ({
+          id,
+          title,
+          artists,
+          synthetic,
+          durationMs,
+        })),
     };
   }
 

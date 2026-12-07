@@ -30,6 +30,11 @@ export function installUi(Y) {
   let activeQuery = '';
   let lastVolume = 1;
   let lastResults = [];
+  let resultTotal = 0;
+  let loadedCount = 0;
+  let moreBusy = false;
+
+  const PAGE_SIZE = 50;
 
   const clean = (v) =>
     String(v ?? '')
@@ -282,11 +287,7 @@ export function installUi(Y) {
       ? Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
       : '';
   }
-  function renderResults(results) {
-    ui.list.replaceChildren();
-    lastResults = Array.isArray(results)
-      ? results.filter((x) => x && isId(x.id)).slice(0, 200)
-      : [];
+  function appendResults(results) {
     for (const item of results) {
       if (!item || !isId(item.id)) continue;
       const rec = {
@@ -320,6 +321,7 @@ export function installUi(Y) {
       const time = duration(rec.durationMs);
       if (time) meta.append(el('span', 'duration', time));
       row.append(button, track, meta);
+      lastResults.push(rec);
       ui.list.append(row);
       if (currentId === rec.id) {
         if (playingRow && playingRow !== button) setRow(playingRow, false, false);
@@ -328,6 +330,29 @@ export function installUi(Y) {
       }
       button.addEventListener('click', () => play(rec, button));
     }
+  }
+
+  function renderResults(results) {
+    ui.list.replaceChildren();
+    lastResults = [];
+    appendResults(Array.isArray(results) ? results : []);
+  }
+
+  function resultStatus() {
+    if (!resultTotal) return activeQuery ? 'Ничего не найдено' : 'Каталог пуст';
+    if (loadedCount < resultTotal) return 'Показано ' + loadedCount + ' из ' + resultTotal;
+    return 'Результаты из локальной базы';
+  }
+
+  function updateResultsStatus() {
+    if (ui?.status) setStatus(resultStatus());
+  }
+
+  function updateMoreButton() {
+    if (!ui?.more) return;
+    const left = Math.max(0, resultTotal - loadedCount);
+    ui.more.hidden = left <= 0 || !enabled;
+    if (left > 0) ui.more.textContent = 'Показать ещё ' + Math.min(PAGE_SIZE, left);
   }
   async function search(q, { automatic = false, force = false } = {}) {
     q = clean(q);
@@ -342,10 +367,14 @@ export function installUi(Y) {
     setStatus('Поиск в базе…');
     showEmpty(false);
     ui.list.replaceChildren();
+    resultTotal = 0;
+    loadedCount = 0;
+    lastResults = [];
+    if (ui.more) ui.more.hidden = true;
     updateLauncher(0);
     let r;
     try {
-      r = await Y.catalog.search(q);
+      r = await Y.catalog.search(q, { offset: 0, limit: PAGE_SIZE });
     } catch (e) {
       r = { ok: false, error: String(e?.message || e) };
     }
@@ -355,27 +384,49 @@ export function installUi(Y) {
       showEmpty(true, 'Не удалось выполнить поиск', 'Проверь соединение и повтори запрос.');
       return;
     }
-    const rows = Array.isArray(r.results) ? r.results.slice(0, 50) : [];
-    const total = Math.max(rows.length, Number.isFinite(r.total) ? r.total : 0);
+    const rows = Array.isArray(r.results) ? r.results : [];
+    resultTotal = Math.max(rows.length, Number.isFinite(r.total) ? r.total : 0);
+    loadedCount = rows.length;
     renderResults(rows);
-    updateLauncher(total);
-    setStatus(
-      total > 0
-        ? total > rows.length
-          ? 'Показано ' + rows.length + ' из ' + total
-          : 'Результаты из локальной базы'
-        : q
-          ? 'Ничего не найдено'
-          : 'Каталог пуст',
-    );
+    updateLauncher(resultTotal);
+    updateResultsStatus();
+    updateMoreButton();
     showEmpty(
-      !total,
+      !resultTotal,
       q ? 'Запись не найдена' : 'Нет доступных записей',
       q
         ? 'Попробуй другое название, исполнителя или ID.'
         : 'Обнови базу расширения и повтори поиск.',
     );
-    if (automatic && total > 0 && rows.length > 0 && !dismissed) setOpened(true);
+    if (automatic && resultTotal > 0 && rows.length > 0 && !dismissed) setOpened(true);
+  }
+
+  /** Догрузить следующую страницу результатов. */
+  async function loadMore() {
+    if (moreBusy || loadedCount >= resultTotal || !ui?.more) return;
+    moreBusy = true;
+    const seq = querySeq;
+    const q = activeQuery;
+    ui.more.disabled = true;
+    ui.more.textContent = 'Загружаю…';
+    try {
+      const r = await Y.catalog.search(q, { offset: loadedCount, limit: PAGE_SIZE });
+      if (seq !== querySeq || !enabled) return;
+      if (!r?.ok) throw new Error(r?.error || 'Не удалось загрузить ещё');
+      const rows = Array.isArray(r.results) ? r.results : [];
+      if (Number.isFinite(r.total)) resultTotal = Math.max(resultTotal, r.total);
+      appendResults(rows);
+      loadedCount += rows.length;
+      if (!rows.length) resultTotal = loadedCount;
+      updateResultsStatus();
+      updateMoreButton();
+    } catch (e) {
+      setStatus(String(e?.message || e), true);
+    } finally {
+      moreBusy = false;
+      ui.more.disabled = false;
+      updateMoreButton();
+    }
   }
   function queueSearch(q, automatic = false, force = false) {
     clearTimeout(debounce);
@@ -389,6 +440,10 @@ export function installUi(Y) {
       ui.input.value = '';
       updateLauncher(0);
       ui.list.replaceChildren();
+      resultTotal = 0;
+      loadedCount = 0;
+      lastResults = [];
+      if (ui.more) ui.more.hidden = true;
       setStatus('Антицензура выключена');
       showEmpty(
         true,
@@ -454,6 +509,10 @@ export function installUi(Y) {
       if (ui) {
         updateLauncher(0);
         ui.list.replaceChildren();
+        resultTotal = 0;
+        loadedCount = 0;
+        lastResults = [];
+        if (ui.more) ui.more.hidden = true;
         resetPlayer();
         setStatus('Антицензура выключена');
         showEmpty(false);
@@ -617,6 +676,10 @@ export function installUi(Y) {
     resultCount.setAttribute('aria-label', 'Число результатов');
     resultsBar.append(status, resultCount);
     const list = el('div', 'list');
+    const more = el('button', 'more');
+    more.type = 'button';
+    more.hidden = true;
+    more.textContent = 'Показать ещё ' + PAGE_SIZE;
     const empty = el('div', 'empty');
     const emptyTitle = el('strong');
     const emptyBody = el('span');
@@ -674,7 +737,18 @@ export function installUi(Y) {
       toolbar.settings.setAttribute('aria-expanded', String(open));
     }
     const toolbar = buildToolbar(toggleSettings);
-    panel.append(header, form, route, resultsBar, toolbar.bar, settings.box, list, empty, now);
+    panel.append(
+      header,
+      form,
+      route,
+      resultsBar,
+      toolbar.bar,
+      settings.box,
+      list,
+      more,
+      empty,
+      now,
+    );
     root.append(style, panel, launcher);
     document.documentElement.append(host);
     ui = {
@@ -686,6 +760,7 @@ export function installUi(Y) {
       route,
       status,
       list,
+      more,
       empty,
       emptyTitle,
       emptyBody,
@@ -734,6 +809,21 @@ export function installUi(Y) {
         search(lastDirectId, { force: true });
       }
     });
+    more.addEventListener('click', () => loadMore());
+    // Панель живёт поверх плеера Яндекс Музыки: в полноэкранном режиме он
+    // перехватывает wheel, поэтому прокручиваем список вручную.
+    list.addEventListener(
+      'wheel',
+      (e) => {
+        if (e.ctrlKey || !e.deltaY) return;
+        if (list.scrollHeight <= list.clientHeight + 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? list.clientHeight : 1;
+        list.scrollTop += e.deltaY * unit;
+      },
+      { passive: false },
+    );
     stop.addEventListener('click', () => stopAudio('Остановлено'));
     mainPlay.addEventListener('click', () => toggleAudio());
     seek.addEventListener('input', seekAudio);
