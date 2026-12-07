@@ -152,6 +152,13 @@
       };
     } catch {}
   }
+  // Ошибка загрузки аудио через зеркало: сбрасываем выбор, следующий трек выберет заново.
+  try {
+    document.addEventListener('error', (e) => {
+      const t = e.target;
+      if (t && String(t.tagName).toUpperCase() === 'AUDIO') { try { globalThis.__YMU.fast?.invalidate(); } catch {} }
+    }, true);
+  } catch {}
   function pauseNative() {
     if (!lastMedia || lastMedia.paused) return;
     try { Reflect.apply(originalPause, lastMedia, []); } catch {}

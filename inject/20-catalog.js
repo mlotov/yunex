@@ -12,7 +12,9 @@
   const CACHE_KEY = 'ymu:catalog:v1';
   const CACHE_VERSION = 1;
   const TTL = 6 * 60 * 60 * 1000;
-  const PARTIAL_TTL = 5 * 60 * 1000;
+  // Пауза между повторами при частичном/неудачном обновлении растёт: 5 мин -> 15 -> 30 -> 1 ч -> 2 ч -> 6 ч.
+  // Раньше при любой недоступности одного источника все 6 файлов перекачивались каждые 5 минут.
+  const BACKOFF = [5, 15, 30, 60, 120, 360].map((m) => m * 60 * 1000);
   const MAX_CATALOG = 2 * 1024 * 1024;
 
   let cache = null;
@@ -87,6 +89,22 @@
     return entries;
   }
 
+  function ttlOf(c) {
+    if (!c.partial) return TTL;
+    return BACKOFF[Math.min(Math.max((c.failures || 1) - 1, 0), BACKOFF.length - 1)];
+  }
+  // checked — время последней ПОПЫТКИ (даже неудачной), updated — последней удачной.
+  function isFresh(c) { return !!c && Date.now() - Math.max(c.checked || 0, c.updated || 0) < ttlOf(c); }
+
+  // Для url()/search()/summary(): отдаём кэш сразу, а если он устарел — обновляем
+  // в фоне. Раньше эти вызовы ждали сеть и сами запускали перекачку всех источников.
+  async function ensure() {
+    if (!cache) cache = restoreCache();
+    if (!cache) return load();
+    if (!isFresh(cache) && !task) load().catch(() => {});
+    return cache;
+  }
+
   function restoreCache() {
     try {
       const saved = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
@@ -102,6 +120,8 @@
         fallback, entries, ownIndex, ownCatalog, ownState,
         updated: ownState !== 'unavailable' ? saved.updated : 0,
         error: saved.error || '',
+        checked: Number.isFinite(saved.checked) ? saved.checked : saved.updated,
+        failures: Number.isFinite(saved.failures) ? saved.failures : 0,
         partial: saved.partial === true || ownState !== 'ready'
       };
     } catch { return null; }
@@ -114,6 +134,8 @@
         version: CACHE_VERSION,
         updated: cache.updated,
         error: cache.error,
+        checked: cache.checked || 0,
+        failures: cache.failures || 0,
         partial: cache.partial,
         ownState: cache.ownState,
         entries: Object.fromEntries(cache.entries),
@@ -128,7 +150,7 @@
     if (task) return task;
     task = (async () => {
       if (!cache) cache = restoreCache();
-      if (!force && cache && Date.now() - cache.updated < (cache.partial ? PARTIAL_TTL : TTL)) return cache;
+      if (!force && isFresh(cache)) return cache;
       if (!force && Date.now() - attempted < 60_000) return cache || { entries: new Map(), fallback: new Map(), updated: 0, error: 'Повторная попытка через минуту', ownState: 'unavailable' };
       attempted = Date.now();
       const [old, extended, oldNames, newNames, ownIndexResult, ownCatalogResult] = await Promise.allSettled([
@@ -157,7 +179,8 @@
         : ownState === 'cached' ? 'Собственная база недоступна; используются сохранённые данные'
         : ownState === 'partial' ? 'Собственная база обновлена частично; доступные записи сохранены'
         : partial ? 'Некоторые источники недоступны; база загружена частично' : '';
-      cache = { fallback, entries, ownIndex, ownCatalog, ownState, updated: refreshed ? Date.now() : cache?.updated || 0, error, partial };
+      const failures = partial ? (cache?.failures || 0) + 1 : 0;
+      cache = { fallback, entries, ownIndex, ownCatalog, ownState, updated: refreshed ? Date.now() : cache?.updated || 0, checked: Date.now(), failures, error, partial };
       saveCache();
       emit('load');
       return cache;
@@ -167,8 +190,8 @@
 
   async function url(id) {
     if (!enabled()) return null;
-    const cat = await load();
-    const record = cat.entries.get(id);
+    const cat = await ensure();
+    const record = cat.entries?.get(id);
     if (!record) return null;
     if (C.audioUrl(record.url)) return record.url;
     const fallback = cat.fallback.get(id)?.url;
@@ -187,7 +210,7 @@
 
   async function summary(force = false) {
     const on = enabled();
-    const cat = on ? await load(force) : cache;
+    const cat = on ? (force ? await load(true) : await ensure()) : cache;
     const list = cat ? [...cat.entries.values()] : [];
     let restored = 0;
     for (const r of list) restored += Number(r.synthetic);
@@ -206,9 +229,9 @@
   async function search(query) {
     if (typeof query !== 'string' || query.length > 320) return { ok: false, results: [], total: 0, error: 'Некорректный запрос' };
     if (!enabled()) return { ok: true, enabled: false, results: [], total: 0 };
-    const cat = await load();
+    const cat = await ensure();
     if (!enabled()) return { ok: true, enabled: false, results: [], total: 0 };
-    const matches = C.searchIndex([...cat.entries.values()], query);
+    const matches = C.searchIndex([...(cat.entries?.values() || [])], query);
     return {
       ok: true, enabled: true, total: matches.length,
       results: matches.slice(0, 60).map(({ id, title, artists, synthetic, durationMs }) => ({ id, title, artists, synthetic, durationMs }))

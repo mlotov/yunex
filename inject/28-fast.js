@@ -37,10 +37,15 @@
     }
   ];
 
+  const FAIL_TTL = 5 * 60 * 1000;
   let chosen = null;
   let picking = null;
   let lastRaw = '';
+  let failedUntil = 0;
 
+  // Зеркало годится только если реально поддерживает Range (ответ 206).
+  // Раньше принимался и ответ 200: зеркало, игнорирующее Range, отдавало файл
+  // целиком, проба тянула мегабайты, а перемотка потом перекачивала трек заново.
   async function probe(url, ms) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), ms);
@@ -52,15 +57,9 @@
         credentials: 'omit',
         referrerPolicy: 'no-referrer'
       });
-      if (!res.ok && res.status !== 206) return false;
-      try {
-        const reader = res.body && res.body.getReader();
-        if (reader) {
-          await reader.read();
-          try { await reader.cancel(); } catch {}
-        }
-      } catch {}
-      return true;
+      const ok = res.status === 206;
+      ctrl.abort(); // тело не читаем: при 206 это 2 байта, при 200 не даём качать файл
+      return ok;
     } catch {
       return false;
     } finally {
@@ -75,9 +74,11 @@
       // gh-прокси проверяем коротко: обычно отвечает за 50-300 мс.
       if (await probe(url, candidate.name === 'jsdelivr' ? 1500 : 900)) {
         chosen = { name: candidate.name, build: candidate.build, until: Date.now() + TTL };
+        failedUntil = 0;
         return chosen;
       }
     }
+    failedUntil = Date.now() + FAIL_TTL;
     return null;
   }
 
@@ -88,6 +89,7 @@
       const url = chosen.build(raw);
       if (url) return url;
     }
+    if (Date.now() < failedUntil) return raw; // зеркал нет: играем напрямую, не перепроверяем
     if (!picking) {
       picking = pick(raw).finally(() => { picking = null; });
     }
@@ -103,14 +105,10 @@
     return resolve(raw).catch(() => raw);
   }
 
-  // Если выбранное зеркало перестало отвечать, через несколько минут
-  // возвращаемся к выбору заново, а не ждём истечения TTL.
-  setInterval(async () => {
-    if (!chosen || !lastRaw) return;
-    const url = chosen.build(lastRaw);
-    if (!url) { chosen = null; return; }
-    if (!(await probe(url, 3000))) chosen = null;
-  }, 4 * 60 * 1000);
+  // Фонового опроса зеркала нет: раньше раз в 4 минуты в простое уходил запрос
+  // к аудиофайлу через стороннее зеркало. Теперь зеркало проверяется только
+  // при воспроизведении, а при ошибке медиа-элемента сбрасывается (invalidate).
+  function invalidate() { chosen = null; }
 
   function status() {
     return {
@@ -121,5 +119,5 @@
     };
   }
 
-  Y.fast = { resolve, warm, status };
+  Y.fast = { resolve, warm, status, invalidate };
 })();

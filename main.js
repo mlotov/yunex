@@ -96,7 +96,9 @@ async function inject(reason) {
       if (Date.now() - reloadAt < 15000) return false;
       reloadAt = Date.now();
       log('bundle changed, reloading client page');
-      await cdp.send('Page.reload', { ignoreCache: true });
+      // ignoreCache:true заставлял заново качать весь веб-интерфейс Яндекс Музыки (JS/CSS/шрифты/картинки)
+      // после каждого обновления Yunex; кэш клиента здесь безопасен.
+      await cdp.send('Page.reload', { ignoreCache: false });
       await sleep(4500);
       return inject(reason + ':reload');
     }
