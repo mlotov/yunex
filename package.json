@@ -1,17 +1,30 @@
 {
   "name": "yunex",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Компаньон для Яндекс Музыки: восстановление цензурированных треков",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "pack": "node tools/pack.js",
-    "dist": "electron-builder --win nsis --x64",
-    "dist:dir": "electron-builder --win --x64 --dir",
-    "check": "node --check main.js && node --check launcher/cdp.js && node --check launcher/client.js && node --check launcher/bundle.js"
+    "build:inject": "node tools/build-inject.js",
+    "prestart": "npm run build:inject",
+    "check": "node tools/check.js",
+    "test": "node --test test/",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.inject.json",
+    "pack": "npm run build:inject && node tools/pack.js",
+    "dist": "npm run build:inject && electron-builder --win nsis --x64",
+    "dist:dir": "npm run build:inject && electron-builder --win --x64 --dir"
   },
   "author": "Yunex",
   "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mlotov/yunex.git"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "type": "commonjs",
   "build": {
     "appId": "com.yunex.desktop",
@@ -31,6 +44,14 @@
     ],
     "asar": true,
     "compression": "maximum",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "win": {
       "target": [
         {
@@ -46,7 +67,6 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
@@ -60,8 +80,16 @@
     }
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
   },
   "dependencies": {
     "ws": "^8.23.1"

@@ -36,7 +36,7 @@ function main() {
     description: 'Yunex',
     main: 'main.js',
     private: true,
-    dependencies: { ws: require('ws/package.json').version }
+    dependencies: { ws: require('ws/package.json').version },
   };
   fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify(pkg, null, 2), 'utf8');
 
@@ -48,10 +48,18 @@ function main() {
   const target = path.join(OUT, 'Yunex.exe');
   fs.renameSync(exe, target);
 
-  fs.writeFileSync(path.join(OUT, 'Запустить Yunex.cmd'),
-    '@echo off\r\nstart "" "%~dp0Yunex.exe"\r\n', 'utf8');
+  fs.writeFileSync(
+    path.join(OUT, 'Запустить Yunex.cmd'),
+    '@echo off\r\nstart "" "%~dp0Yunex.exe"\r\n',
+    'utf8',
+  );
 
   console.log('portable build:', target);
 }
 
-try { main(); } catch (e) { console.error('pack failed:', e.message); process.exit(1); }
+try {
+  main();
+} catch (e) {
+  console.error('pack failed:', e.message);
+  process.exit(1);
+}

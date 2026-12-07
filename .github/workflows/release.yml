@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build:inject
+      - run: npm test
+      - run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Контрольная сумма
+        shell: pwsh
+        run: |
+          $file = Get-ChildItem dist/Yunex-Setup-*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($file.Name)" | Set-Content dist/SHA256SUMS.txt
+
+      - name: Публикация
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Yunex-Setup-*.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

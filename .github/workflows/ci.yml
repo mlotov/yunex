@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      - name: Сборка внедряемого бандла
+        run: npm run build:inject
+
+      - name: Синтаксис и бандл
+        run: npm run check
+
+      - name: Тесты
+        run: npm test
+
+      - name: Линтер
+        run: npm run lint
+
+      - name: Проверка формата
+        run: npx prettier --check .
+
+      - name: Типы
+        run: npm run typecheck
+
+      - name: Сборка установщика
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Контрольная сумма
+        shell: pwsh
+        run: |
+          $file = Get-ChildItem dist/Yunex-Setup-*.exe | Select-Object -First 1
+          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($file.Name)" | Set-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yunex-setup
+          path: |
+            dist/Yunex-Setup-*.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

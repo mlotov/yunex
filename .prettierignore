@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+inject/dist/
+package-lock.json
+*.md
+.github/
+assets/
+LICENSE
+NOTICE

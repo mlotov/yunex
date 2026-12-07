@@ -1,13 +1,16 @@
-/* YMU boot: connects catalog updates to the player and page controls. */
-(() => {
-  'use strict';
-  const Y = globalThis.__YMU;
+/* Связывание каталога, плеера и панели. */
+
+/**
+ * @param {any} Y
+ */
+export function installBoot(Y) {
   if (!Y || Y.booted) return;
   Y.booted = true;
 
   // Стартовое состояние уже применено к плееру при загрузке страницы:
   // перечитывать источник имеет смысл только при реальном переключении.
   let wasEnabled = Y.settings.all().enabled === true;
+
   async function applyCatalog() {
     try {
       const s = await Y.catalog.summary();
@@ -21,22 +24,39 @@
         const syntheticId = st && /^6000000\d{8}$/.test(String(st.id || ''));
         // Синтетический трек есть только в базе: при выключении его нечем заменить.
         if (st && syntheticId) {
-          if (!s.enabled) { try { Y.native?.pause(); } catch {} }
+          if (!s.enabled) {
+            try {
+              Y.native?.pause();
+            } catch {
+              /* плеер уже закрыт */
+            }
+          }
         } else if (st) {
-          try { await Y.native?.reload(); } catch {}
+          try {
+            await Y.native?.reload();
+          } catch {
+            /* плеер не готов */
+          }
         }
       }
       // Прогреваем выбор быстрого зеркала, чтобы первый клик не ждал проверки.
-      if (s.enabled && Y.fast && Array.isArray(s.ids)) {
+      if (s.enabled && Y.fast?.status().enabled && Array.isArray(s.ids)) {
         for (const id of s.ids.slice(0, 8)) {
           const url = await Y.catalog.url(id).catch(() => null);
-          if (url) { Y.fast.warm(url); break; }
+          if (url) {
+            Y.fast.warm(url);
+            break;
+          }
         }
       }
-    } catch {}
+    } catch {
+      /* каталог недоступен */
+    }
   }
 
   Y.catalog.onChange(applyCatalog);
-  Y.settings.onChange((changes) => { if (changes.enabled) applyCatalog(); });
+  Y.settings.onChange((changes) => {
+    if (changes.enabled) applyCatalog();
+  });
   Y.catalog.init().then(applyCatalog, applyCatalog);
-})();
+}
