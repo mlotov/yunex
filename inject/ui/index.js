@@ -462,21 +462,40 @@ export function installUi(Y) {
     }
     if (!was) syncSite(true);
   }
-  function buildToolbar() {
-    const bar = el('div', 'toolbar');
-    const anti = el('button', 'tool anti');
-    anti.type = 'button';
-    anti.append(el('span', null, 'Антицензура'));
-    const mirrors = el('button', 'tool mirrors');
+  /** Плашка настроек: зеркала, обновление базы и проверка версии. */
+  function buildSettings() {
+    const box = el('div', 'settings');
+    box.hidden = true;
+    box.setAttribute('aria-label', 'Настройки Yunex');
+
+    const mirrorRow = el('div', 'setting-row');
+    const mirrorText = el('div', 'setting-text');
+    const mirrorHint = el('span', 'setting-hint', 'Аудио напрямую с GitHub');
+    mirrorText.append(el('strong', null, 'Зеркала'), mirrorHint);
+    const mirrors = el('button', 'tool setting-switch', 'Выкл');
     mirrors.type = 'button';
-    mirrors.append(el('span', null, 'Зеркала'));
-    const refresh = el('button', 'tool refresh', 'Обновить базу');
-    refresh.type = 'button';
-    const version = el('button', 'tool version', 'Проверить версию');
-    version.type = 'button';
-    anti.addEventListener('click', () => Y.settings.set({ enabled: !Y.settings.all().enabled }));
     mirrors.addEventListener('click', () => Y.settings.set({ mirrors: !Y.settings.all().mirrors }));
+    mirrorRow.append(mirrorText, mirrors);
+
+    const baseRow = el('div', 'setting-row');
+    const baseText = el('div', 'setting-text');
+    baseText.append(
+      el('strong', null, 'База треков'),
+      el('span', 'setting-hint', 'Перезагрузить внешний каталог'),
+    );
+    const refresh = el('button', 'tool', 'Обновить');
+    refresh.type = 'button';
     refresh.addEventListener('click', () => refreshBase(refresh));
+    baseRow.append(baseText, refresh);
+
+    const versionRow = el('div', 'setting-row');
+    const versionText = el('div', 'setting-text');
+    versionText.append(
+      el('strong', null, 'Версия приложения'),
+      el('span', 'setting-hint', 'Сравнить с последним релизом на GitHub'),
+    );
+    const version = el('button', 'tool', 'Проверить');
+    version.type = 'button';
     version.addEventListener('click', () => {
       const check = /** @type {any} */ (globalThis).__yunexCheckUpdates;
       if (typeof check === 'function') {
@@ -486,11 +505,29 @@ export function installUi(Y) {
         setStatus('Проверка версии доступна только в приложении Yunex');
       }
     });
-    bar.append(anti, mirrors, refresh, version);
-    return { bar, anti, refresh, mirrors, version };
+    versionRow.append(versionText, version);
+
+    box.append(mirrorRow, baseRow, versionRow);
+    return { box, mirrors, mirrorHint, refresh, version };
+  }
+
+  function buildToolbar(onSettings) {
+    const bar = el('div', 'toolbar');
+    const anti = el('button', 'tool anti');
+    anti.type = 'button';
+    anti.append(el('span', null, 'Антицензура'));
+    const settings = el('button', 'tool settings-btn', 'Настройки');
+    settings.type = 'button';
+    settings.setAttribute('aria-expanded', 'false');
+    settings.title = 'Зеркала, база и проверка версии';
+    anti.addEventListener('click', () => Y.settings.set({ enabled: !Y.settings.all().enabled }));
+    settings.addEventListener('click', onSettings);
+    bar.append(anti, settings);
+    return { bar, anti, settings };
   }
   async function refreshBase(button) {
     if (button.disabled) return;
+    const label = button.textContent;
     button.disabled = true;
     button.textContent = 'Обновление…';
     try {
@@ -499,7 +536,7 @@ export function installUi(Y) {
       /* источник недоступен — состояние покажет панель */
     }
     button.disabled = false;
-    button.textContent = 'Обновить базу';
+    button.textContent = label;
   }
   function updateAnti(on) {
     if (!ui?.anti) return;
@@ -511,9 +548,13 @@ export function installUi(Y) {
     if (!ui?.mirrors) return;
     on = on === true;
     ui.mirrors.setAttribute('aria-pressed', String(on));
+    ui.mirrors.textContent = on ? 'Вкл' : 'Выкл';
     ui.mirrors.title = on
       ? 'Зеркала включены: сторонний прокси видит IP и ID треков'
       : 'Зеркала выключены: аудио качается напрямую с GitHub';
+    ui.mirrorHint.textContent = on
+      ? 'Сторонний прокси видит IP и ID треков'
+      : 'Аудио напрямую с GitHub';
   }
   function mount() {
     if (host || !document.documentElement) return;
@@ -626,8 +667,14 @@ export function installUi(Y) {
     playerControls.append(mainPlay, timeline, volumeGroup);
     playerControls.hidden = true;
     now.append(nowHead, playStatus, playerControls);
-    const toolbar = buildToolbar();
-    panel.append(header, form, route, resultsBar, toolbar.bar, list, empty, now);
+    const settings = buildSettings();
+    function toggleSettings() {
+      const open = settings.box.hidden;
+      settings.box.hidden = !open;
+      toolbar.settings.setAttribute('aria-expanded', String(open));
+    }
+    const toolbar = buildToolbar(toggleSettings);
+    panel.append(header, form, route, resultsBar, toolbar.bar, settings.box, list, empty, now);
     root.append(style, panel, launcher);
     document.documentElement.append(host);
     ui = {
@@ -653,8 +700,12 @@ export function installUi(Y) {
       volume,
       mute,
       anti: toolbar.anti,
-      mirrors: toolbar.mirrors,
-      refresh: toolbar.refresh,
+      settingsToggle: toolbar.settings,
+      settings: settings.box,
+      mirrors: settings.mirrors,
+      mirrorHint: settings.mirrorHint,
+      refresh: settings.refresh,
+      version: settings.version,
     };
     drag = createDrag({ host, getPanel: () => ui?.panel });
     launcher.addEventListener('click', () => {
@@ -667,6 +718,7 @@ export function installUi(Y) {
     drag.setup(launcher, true, false);
     drag.setup(header, false, true);
     close.addEventListener('click', () => {
+      if (!settings.box.hidden) toggleSettings();
       dismissed = true;
       setOpened(false);
       launcher.focus({ preventScroll: true });
@@ -689,6 +741,10 @@ export function installUi(Y) {
     mute.addEventListener('click', toggleMute);
     panel.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (!settings.box.hidden) {
+          toggleSettings();
+          return;
+        }
         dismissed = true;
         setOpened(false);
         launcher.focus({ preventScroll: true });

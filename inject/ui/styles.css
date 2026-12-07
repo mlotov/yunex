@@ -791,11 +791,59 @@ header.dragging {
   background: var(--lime);
   box-shadow: 0 0 0 2px #d9ff6533;
 }
-.tool.mirrors[aria-pressed='true'] {
+.tool.settings-btn {
+  margin-left: auto;
+  min-width: 84px;
+  justify-content: center;
+}
+.tool.setting-switch {
+  min-width: 52px;
+  justify-content: center;
+}
+.tool.setting-switch[aria-pressed='true'] {
   border-color: #5a7a2f;
   background: #1d2617;
   color: var(--lime);
 }
-.tool.refresh {
-  margin-left: auto;
+.settings {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  margin: 0 15px 11px;
+  padding: 1px 11px;
+  border: 1px solid #2b2e33;
+  border-radius: 10px;
+  background: #121417;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid #23262b;
+}
+.setting-row:first-child {
+  border-top: 0;
+}
+.setting-text {
+  flex: 1;
+  min-width: 0;
+}
+.setting-text strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.setting-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: #8b9098;
+}
+.settings .tool {
+  padding: 6px 9px;
+  font-size: 10px;
+  flex: none;
 }
