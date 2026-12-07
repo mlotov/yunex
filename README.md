@@ -11,6 +11,8 @@
 Клиент Яндекс Музыки не патчится: внедрение идёт через CDP (`--remote-debugging-port`),
 `app.asar` остаётся нетронутым.
 
+## Официальный новостной канал в ТГ: https://t.me/yunexmuz
+
 ## Требования
 
 - Windows 10/11 x64.
@@ -243,15 +245,3 @@ Yunex — неофициальный компаньон для клиента Я
 Правообладателям: порядок обращения и удаления описан в
 [`TAKEDOWN.md`](TAKEDOWN.md).
 
-## Поддержать автора
-
-Yunex бесплатный: без рекламы, подписок и платных версий. Если приложение оказалось
-полезным, автора можно отблагодарить:
-
-[**❤️ DonationAlerts**](https://www.donationalerts.com/r/moiot0v)
-
-| Сеть | Адрес |
-| --- | --- |
-| **USDT TRC20** | `TDwdpZiW9AVUkdhj2GTcjgPYUmHFcxTUv8` |
-| **USDT TON** | `UQD5k6pA1Dvqghv0cYnTQO9x8ukzoztaTKMvjyDegiwpc4Y5` |
-| **USDT ERC20** | `0x9F94fB0b90A73eCB87be3D2366d2bd3E1E484F1e` |
