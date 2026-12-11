@@ -75,7 +75,7 @@ jobs:
           "{0:N2} МБ" -f $mb
           if ($mb -gt 12) { throw "Размер $([math]::Round($mb,2)) МБ превышает лимит 12 МБ" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: yunex-tauri
           path: src-tauri/target/release/yunex.exe
