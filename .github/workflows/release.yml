@@ -47,7 +47,7 @@ jobs:
           "$hash  $(Split-Path $zip -Leaf)" | Set-Content dist/SHA256SUMS.txt
 
       - name: Публикация
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/Yunex-*-win64.zip
