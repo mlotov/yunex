@@ -1,8 +1,8 @@
 'use strict';
 /* Выполняет файл как JS-выражение в клиенте: node tools/runfile.js <file> */
 const fs = require('fs');
-const { Cdp } = require('../launcher/cdp');
-const { findAttachablePort, defaultDataDir } = require('../launcher/client');
+const { Cdp } = require('./lib/cdp');
+const { findAttachablePort, defaultDataDir } = require('./lib/client');
 
 const FILE = process.argv[2];
 

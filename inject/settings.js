@@ -6,16 +6,18 @@
 
 const SETTINGS_KEY = 'ymu:settings:v1';
 
-/** @typedef {{enabled: boolean, mirrors: boolean}} SettingsValues */
+/** @typedef {{enabled: boolean, mirrors: boolean, badges: boolean}} SettingsValues */
 
 /** @type {Readonly<SettingsValues>} */
 export const DEFAULTS = Object.freeze({
   enabled: true,
   /** Сторонние GitHub-зеркала видят IP и ID треков — по умолчанию выключены. */
   mirrors: false,
+  /** Индикаторы цензуры и кнопка добавления в «Yunex Uncensored». */
+  badges: true,
 });
 
-const TYPES = { enabled: 'boolean', mirrors: 'boolean' };
+const TYPES = { enabled: 'boolean', mirrors: 'boolean', badges: 'boolean' };
 
 /**
  * @param {{storage?: Storage, key?: string}} [options]

@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  tauri:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,19 +22,34 @@ jobs:
       - run: npm ci
       - run: npm run build:inject
       - run: npm test
-      - run: npx electron-builder --win nsis --x64 --publish never
 
-      - name: Контрольная сумма
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Сборка Tauri
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Портативная сборка и контроль размера
         shell: pwsh
         run: |
-          $file = Get-ChildItem dist/Yunex-Setup-*.exe | Select-Object -First 1
-          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($file.Name)" | Set-Content dist/SHA256SUMS.txt
+          $exe = "src-tauri/target/release/yunex.exe"
+          $mb = (Get-Item $exe).Length / 1MB
+          "{0:N2} МБ" -f $mb
+          if ($mb -gt 12) { throw "Размер $([math]::Round($mb,2)) МБ превышает лимит 12 МБ" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zip = "dist/Yunex-${{ github.ref_name }}-win64.zip"
+          Compress-Archive -Path $exe -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content dist/SHA256SUMS.txt
 
       - name: Публикация
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Yunex-Setup-*.exe
+            dist/Yunex-*-win64.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true

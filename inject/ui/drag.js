@@ -1,9 +1,20 @@
-/* Перетаскивание панели и позиционирование относительно краёв окна. */
+/* Перетаскивание панели и позиционирование относительно краёв окна.
+ *
+ * Позиция хранится не в пикселях от левого верхнего угла, а как привязка к
+ * ближайшим краям окна. Иначе после ресайза окна иконка оставалась в старой
+ * точке экрана и больше не совпадала со своим местом в интерфейсе клиента:
+ * правый/нижний край «уезжал», а иконка висела в пустоте.
+ */
 
 const DRAG_THRESHOLD = 8;
-const POS_KEY = 'ymu:ui:pos:v1';
+const POS_KEY = 'ymu:ui:pos:v2';
+const LEGACY_POS_KEY = 'ymu:ui:pos:v1';
 
 const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
+
+/**
+ * @typedef {{h: 'left'|'right', v: 'top'|'bottom', dx: number, dy: number}} Anchor
+ */
 
 /**
  * @param {{host: HTMLElement, getPanel: () => HTMLElement|null}} options
@@ -14,8 +25,16 @@ export function createDrag(options) {
   let posApplied = false;
   let suppressClick = false;
   let suppressTimer = 0;
+  /** @type {Anchor|null} */
+  let anchor = null;
 
-  function move(x, y) {
+  function viewport() {
+    const w = host.offsetWidth || 48;
+    const h = host.offsetHeight || 48;
+    return { w, h, maxX: Math.max(8, innerWidth - w - 8), maxY: Math.max(8, innerHeight - h - 8) };
+  }
+
+  function placeAt(x, y) {
     if (!host) return;
     host.style.left = Math.round(x) + 'px';
     host.style.top = Math.round(y) + 'px';
@@ -23,9 +42,47 @@ export function createDrag(options) {
     host.style.bottom = 'auto';
   }
 
-  function save(x, y) {
+  /** Привязка к ближайшим краям по текущему положению иконки. */
+  function capture() {
+    const r = host.getBoundingClientRect();
+    const left = r.left;
+    const right = innerWidth - r.right;
+    const top = r.top;
+    const bottom = innerHeight - r.bottom;
+    anchor = {
+      h: left <= right ? 'left' : 'right',
+      v: top <= bottom ? 'top' : 'bottom',
+      dx: Math.round(left <= right ? left : right),
+      dy: Math.round(top <= bottom ? top : bottom),
+    };
+    save();
+  }
+
+  /** Применить сохранённую привязку к текущему размеру окна. */
+  function reflow() {
+    if (!host) return;
+    if (!anchor) {
+      // Первый запуск: раскладка по умолчанию задана в CSS (18px / 54px),
+      // дальше ресайз окна не должен её терять.
+      const r = host.getBoundingClientRect();
+      anchor = {
+        h: 'left',
+        v: 'bottom',
+        dx: Math.round(r.left) || 18,
+        dy: Math.round(innerHeight - r.bottom) || 54,
+      };
+    }
+    const { w, h, maxX, maxY } = viewport();
+    const x = anchor.h === 'left' ? anchor.dx : innerWidth - w - anchor.dx;
+    const y = anchor.v === 'top' ? anchor.dy : innerHeight - h - anchor.dy;
+    placeAt(clamp(x, 8, maxX), clamp(y, 8, maxY));
+    place();
+  }
+
+  function save() {
+    if (!anchor) return;
     try {
-      localStorage.setItem(POS_KEY, JSON.stringify({ x: Math.round(x), y: Math.round(y) }));
+      localStorage.setItem(POS_KEY, JSON.stringify(anchor));
     } catch {
       /* приватный режим */
     }
@@ -34,19 +91,37 @@ export function createDrag(options) {
   function restore() {
     if (!host || posApplied) return;
     posApplied = true;
-    let p = null;
+    let saved = null;
     try {
-      p = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+      saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
     } catch {
       /* повреждённая позиция */
     }
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
-    const w = host.offsetWidth || 46;
-    const h = host.offsetHeight || 46;
-    move(
-      clamp(p.x, 8, Math.max(8, innerWidth - w - 8)),
-      clamp(p.y, 8, Math.max(8, innerHeight - h - 8)),
-    );
+    if (saved && ['left', 'right'].includes(saved.h) && ['top', 'bottom'].includes(saved.v)) {
+      anchor = {
+        h: saved.h,
+        v: saved.v,
+        dx: Number(saved.dx) || 0,
+        dy: Number(saved.dy) || 0,
+      };
+    } else {
+      // Позиция старого формата (пиксели от краёв экрана): переводим в привязку.
+      let legacy = null;
+      try {
+        legacy = JSON.parse(localStorage.getItem(LEGACY_POS_KEY) || 'null');
+      } catch {
+        /* нет старой позиции */
+      }
+      if (legacy && Number.isFinite(legacy.x) && Number.isFinite(legacy.y)) {
+        const { w, h } = viewport();
+        placeAt(
+          clamp(legacy.x, 8, Math.max(8, innerWidth - w - 8)),
+          clamp(legacy.y, 8, Math.max(8, innerHeight - h - 8)),
+        );
+        capture();
+      }
+    }
+    reflow();
   }
 
   function place() {
@@ -70,15 +145,10 @@ export function createDrag(options) {
     panel.style.setProperty('--panel-shift', Math.round(shift) + 'px');
   }
 
+  /** Ресайз окна: вернуть иконку на её место у того же края. */
   function clampToViewport() {
     if (!host) return;
-    const r = host.getBoundingClientRect();
-    const w = host.offsetWidth;
-    const h = host.offsetHeight;
-    const x = clamp(r.left, 8, Math.max(8, innerWidth - w - 8));
-    const y = clamp(r.top, 8, Math.max(8, innerHeight - h - 8));
-    if (x !== r.left || y !== r.top) move(x, y);
-    place();
+    reflow();
   }
 
   /**
@@ -119,12 +189,8 @@ export function createDrag(options) {
         document.documentElement.style.userSelect = 'none';
       }
       e.preventDefault();
-      const w = host.offsetWidth;
-      const h = host.offsetHeight;
-      move(
-        clamp(st.left + dx, 8, Math.max(8, innerWidth - w - 8)),
-        clamp(st.top + dy, 8, Math.max(8, innerHeight - h - 8)),
-      );
+      const { maxX, maxY } = viewport();
+      placeAt(clamp(st.left + dx, 8, maxX), clamp(st.top + dy, 8, maxY));
     });
     const finish = (e) => {
       if (!st || e.pointerId !== st.id) return;
@@ -143,8 +209,7 @@ export function createDrag(options) {
             suppressClick = false;
           }, 400);
         }
-        const r = host.getBoundingClientRect();
-        save(r.left, r.top);
+        capture();
         place();
       }
       try {
@@ -163,5 +228,5 @@ export function createDrag(options) {
     return true;
   }
 
-  return { move, save, restore, place, clampToViewport, setup, consumeSuppressedClick };
+  return { restore, place, clampToViewport, setup, consumeSuppressedClick };
 }

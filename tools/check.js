@@ -32,7 +32,7 @@ for (const file of walk(ROOT)) {
 }
 
 try {
-  const { buildBundle } = require('../launcher/bundle');
+  const { buildBundle } = require('./lib/bundle');
   const built = buildBundle(path.join(ROOT, 'inject'));
   // Бандл должен не только собираться, но и разбираться движком.
   new Function(built.code);

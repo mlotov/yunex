@@ -2,9 +2,10 @@ node_modules/
 dist/
 build/
 inject/dist/
+src-tauri/target/
+src-tauri/gen/
 package-lock.json
 *.md
 .github/
-assets/
 LICENSE
 NOTICE

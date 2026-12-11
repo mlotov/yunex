@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WebSocketServer } from 'ws';
-import { Cdp } from '../launcher/cdp.js';
+import { Cdp } from '../tools/lib/cdp.js';
 
 function server(onConnection) {
   return new Promise((resolve) => {

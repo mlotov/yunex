@@ -11,6 +11,6 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["main.js", "launcher/**/*.js", "tools/**/*.js"],
+  "include": ["tools/**/*.js"],
   "exclude": ["node_modules", "dist", "build", "inject"]
 }

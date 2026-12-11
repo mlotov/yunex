@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  check:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,20 +40,43 @@ jobs:
       - name: Типы
         run: npm run typecheck
 
-      - name: Сборка установщика
-        run: npx electron-builder --win nsis --x64 --publish never
+  tauri:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Контрольная сумма
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Установка зависимостей
+        run: npm ci
+
+      - name: Сборка внедряемого бандла
+        run: npm run build:inject
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Сборка Tauri
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Контроль размера (не больше 12 МБ)
         shell: pwsh
         run: |
-          $file = Get-ChildItem dist/Yunex-Setup-*.exe | Select-Object -First 1
-          $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($file.Name)" | Set-Content dist/SHA256SUMS.txt
+          $exe = "src-tauri/target/release/yunex.exe"
+          if (-not (Test-Path $exe)) { throw "yunex.exe не собран" }
+          $mb = (Get-Item $exe).Length / 1MB
+          "{0:N2} МБ" -f $mb
+          if ($mb -gt 12) { throw "Размер $([math]::Round($mb,2)) МБ превышает лимит 12 МБ" }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: yunex-setup
-          path: |
-            dist/Yunex-Setup-*.exe
-            dist/SHA256SUMS.txt
+          name: yunex-tauri
+          path: src-tauri/target/release/yunex.exe
           if-no-files-found: error

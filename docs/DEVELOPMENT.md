@@ -9,14 +9,17 @@
   Яндекс Музыки.
 - Node.js 18+ и npm.
 - Установленный клиент Яндекс Музыки (для ручной проверки).
+- Для сборки Tauri-версии: Rust 1.80+, target `x86_64-pc-windows-gnu` и MinGW-w64
+  GCC 14+ (или MSVC Build Tools). Инструкция — в разделе «Tauri 2».
 
 ```cmd
 npm install
-npm start
+npm run app:dev
 ```
 
-`prestart` собирает внедряемый бандл (`npm run build:inject`), поэтому после
-правок в `inject/` достаточно перезапустить `npm start`.
+`app:dev` собирает внедряемый бандл (`npm run build:inject`) и запускает
+debug-сборку Tauri, поэтому после правок в `inject/` достаточно перезапустить
+команду.
 
 ## Скрипты
 
@@ -27,26 +30,21 @@ npm start
 | `npm test` | `node --test` — core, каталог, CDP, настройки, бандл |
 | `npm run lint` | ESLint (flat config) |
 | `npm run format` | Prettier |
-| `npm run typecheck` | `tsc --noEmit` для launcher и inject (JSDoc/`checkJs`) |
-| `npm run pack` | переносимая папка `build/Yunex` |
-| `npm run dist` | установщик NSIS в `dist/` |
-| `npm run dist:dir` | распакованная сборка для быстрой проверки |
+| `npm run typecheck` | `tsc --noEmit` для `tools/` и `inject/` (JSDoc/`checkJs`) |
+| `npm run app:dev` | Tauri в режиме разработки |
+| `npm run app:build` | релизный `yunex.exe` в `src-tauri/target/release` |
+| `npm run app:check` | `cargo check` без линковки |
+| `npm run app:bundle` | NSIS-установщик (нужен `cargo tauri`) |
 
 Перед коммитом: `npm run check && npm test && npm run lint && npm run typecheck`.
 
 ## Архитектура
 
 ```
-main.js                 жизненный цикл Electron: окно, трей, хоткей, лог
-launcher/
+tools/lib/
   config.js             порты, таймауты, лимиты
-  log.js                лог с ротацией (yunex.log → .1)
-  client.js             процесс клиента, случайный порт, порт-файл, CDP-цели
+  client.js             клиент: случайный порт, порт-файл, CDP-цели
   cdp.js                CDP-клиент: open/send/evaluate/on, таймауты
-  injector.js           Page.addScriptToEvaluateOnNewDocument, Page/Runtime
-  clientManager.js      FSM idle → launching → attached → injected → closed
-  tray.js               меню и статус трея
-  appSettings.js        настройки приложения (JSON в userData)
   bundle.js             чтение собранного бандла
   updates.js            сравнение версий и последний релиз GitHub
 inject/
@@ -61,16 +59,85 @@ inject/
   vendor/core.js        парсеры, allowlist, слияние каталога
 ```
 
+### Tauri 2
+
+Поставляемая версия собирается на Tauri 2: один `yunex.exe` без Chromium.
+Внедряемая часть (`inject/`) встраивается в бинарник через `include_str!`,
+поэтому патчить файлы клиента по-прежнему не нужно.
+
+```
+src-tauri/
+  Cargo.toml            tauri 2, serde, tungstenite (ws без TLS)
+  tauri.conf.json       окно статуса, трей, NSIS, capabilities
+  icons/                иконки приложения и трея
+  src/
+    main.rs             точка входа (windows_subsystem = "windows")
+    lib.rs              сборка Tauri, команды окна статуса, AppState
+    config.rs           порты, таймауты, лимиты (1:1 с tools/lib/config.js)
+    log.rs              синхронный лог с ротацией
+    settings.rs         настройки приложения + автозапуск (HKCU\...\Run)
+    client.rs           поиск exe, старт/стоп процесса, /json/list, порт-файл
+    cdp.rs              синхронный CDP-клиент поверх tungstenite
+    injector.rs         Page.addScriptToEvaluateOnNewDocument, evaluate, диагностика
+    manager.rs          FSM idle → launching → attached → injected → closed
+    tray.rs             меню и иконка трея
+    updates.rs          последний релиз GitHub через PowerShell + .NET TLS
+    bundle.rs           include_str! бандла и guard по __YMU_BUNDLE__
+ui-dist/index.html      окно статуса (глобальный __TAURI__, без сборщика)
+```
+
+Установка тулчейна без прав администратора (per-user, GNU-таргет):
+
+```cmd
+rustup-init.exe -y --default-host x86_64-pc-windows-gnu --profile minimal
+:: распаковать winlibs MinGW-w64 в %USERPROFILE%\.local\mingw64
+:: %USERPROFILE%\.cargo\config.toml:
+:: [target.x86_64-pc-windows-gnu]
+:: linker = "C:\\Users\\<user>\\.local\\mingw64\\bin\\gcc.exe"
+:: ar = "C:\\Users\\<user>\\.local\\mingw64\\bin\\ar.exe"
+set PATH=%USERPROFILE%\.local\mingw64\bin;%USERPROFILE%\.cargo\bin;%PATH%
+npm run build:inject
+cd src-tauri && cargo build --release
+```
+
+`cargo build --release` создаёт одиночный `yunex.exe` (без Chromium и
+devDependencies), установщик — `cargo tauri build` или CI. Профиль релиза:
+`opt-level = "s"`, LTO, `codegen-units = 1`, `panic = "abort"`, `strip`.
+Фактический размер exe — около 4,2–4,5 МБ (жёсткий лимит CI — 12 МБ).
+
+Переменные окружения для отладки: `YMU_EXE` (путь к exe клиента), `YMU_PORT`
+(фиксированный отладочный порт), `YMU_DATA` (каталог данных). Флаг
+`yunex.exe --status` сразу открывает окно статуса — удобно проверять
+интерфейс, не трогая трей; `cargo run -- --status` делает то же в dev-сборке.
+
 ### Бандл страницы
 
 Модули в `inject/` — ES-модули, но в клиент попадает один файл:
 `tools/build-inject.js` собирает `inject/index.js` в IIFE с inline sourcemap.
-`launcher/bundle.js` читает `inject/dist/bundle.js`, считает sha1 и оборачивает
+`tools/lib/bundle.js` читает `inject/dist/bundle.js`, считает sha1 и оборачивает
 код в guard по `window.__YMU_BUNDLE__`, чтобы повторная инъекция не запускала
 второй экземпляр.
 
 В git бандл не входит (`.gitignore`: `inject/dist/`). После `git clone` его
-нужно собрать: `npm run build:inject` (или просто `npm start`).
+нужно собрать: `npm run build:inject` (или просто `npm run app:dev`).
+
+### Плейлист «Yunex Uncensored»
+
+Внутренний API клиента (`api.music.yandex.net`) требует для записи заголовок
+`Authorization: OAuth <токен>`: токен лежит в `localStorage` клиента в ключе
+`oauth` (`{value, expires}`). Без него создание отвечает `401`, а без
+параметра `visibility` — `400`. Поэтому:
+
+- создание: `POST users/{uid}/playlists/create?visibility=private&title=…&description=…`;
+- раздел «Коллекция» принудительно не открывается: плейлист создаётся через
+  внутренний API, чтобы не сбивать пользователя с текущего экрана;
+- если сохранённый `kind` потерян, плейлист ищется по названию через
+  `users/{uid}/playlists/list`, чтобы не создавать дубликат;
+- загрузка: `POST loader/upload-url?uid=…&playlist-id=uid:kind&path=…`, затем
+  `POST` файла на `post-target` (`multipart/form-data`, без записи на диск);
+- состояние — `ymu:uncensored:playlist:v1` и `ymu:uncensored:added:v1`
+  в `localStorage`; `kind` и число добавленных треков транслируются в окно
+  статуса Tauri (в файл настроек не дублируются).
 
 ### Порты и безопасность
 
@@ -118,18 +185,18 @@ node tools/netwatch.js 10
 - `test/cdp.test.mjs` — мок WebSocket-сервер: таймауты, ошибки, события.
 - `test/app.test.mjs` — настройки, бандл, выбор страницы и порта.
 
-Тесты не требуют Electron и живого клиента; Windows-специфичный код
+Тесты не требуют собранного приложения и живого клиента; Windows-специфичный код
 (PowerShell, трей, NSIS) ими не покрыт — его проверяют вручную на Windows.
 
 ## Сборка установщика
 
 ```cmd
-npm run dist
+npm run app:bundle
 ```
 
-Результат — `dist\Yunex-Setup-<версия>.exe` (NSIS, per-user, без прав
-администратора). Electron Fuses отключают `RunAsNode` и `NODE_OPTIONS`,
-включают шифрование cookie и проверку целостности ASAR.
+Результат — NSIS-установщик (per-user, без прав администратора) в
+`src-tauri/target/release/bundle/nsis`. Для CI и релизов достаточно
+`cargo build --release`: получается портативный `yunex.exe`.
 
 Подпись кода не настроена: для публичных релизов нужен сертификат
 (SignPath Foundation или Azure Trusted Signing). Без подписи SmartScreen
@@ -137,5 +204,6 @@ npm run dist
 
 CI (`.github/workflows/ci.yml`) на windows-latest выполняет `npm ci`,
 `build:inject`, `check`, `test`, `lint`, `prettier --check`, `typecheck`,
-собирает NSIS и складывает exe + SHA256 в artifact. Релиз по тегу `v*`
-публикует установщик и `SHA256SUMS.txt` (`.github/workflows/release.yml`).
+собирает `cargo build --release` и складывает `yunex.exe` в artifact.
+Релиз по тегу `v*` публикует портативный архив и `SHA256SUMS.txt`
+(`.github/workflows/release.yml`).

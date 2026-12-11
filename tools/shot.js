@@ -3,8 +3,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { Cdp } = require('../launcher/cdp');
-const { findAttachablePort, defaultDataDir } = require('../launcher/client');
+const { Cdp } = require('./lib/cdp');
+const { findAttachablePort, defaultDataDir } = require('./lib/client');
 
 (async () => {
   const out = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'ymu-shot.png'));

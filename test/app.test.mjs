@@ -1,44 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createAppSettings, DEFAULTS } = require('../launcher/appSettings.js');
-const { buildBundle } = require('../launcher/bundle.js');
-const { pageTarget, portFree, pickPort } = require('../launcher/client.js');
-const { compareVersions, fetchLatestRelease } = require('../launcher/updates.js');
-const config = require('../launcher/config.js');
-
-function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'yunex-test-'));
-}
-
-test('appSettings: значения по умолчанию, типы и сохранение', () => {
-  const dir = tempDir();
-  const file = path.join(dir, 'settings.json');
-  const a = createAppSettings({ file });
-  assert.deepEqual(a.all(), { ...DEFAULTS });
-
-  a.set({ notifications: false, startClientWithApp: 'yes' });
-  assert.equal(a.get('notifications'), false);
-  assert.equal(a.get('startClientWithApp'), true);
-
-  const b = createAppSettings({ file });
-  assert.equal(b.get('notifications'), false);
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-test('appSettings: повреждённый файл не ломает запуск', () => {
-  const dir = tempDir();
-  const file = path.join(dir, 'settings.json');
-  fs.writeFileSync(file, '{oops');
-  const s = createAppSettings({ file });
-  assert.deepEqual(s.all(), { ...DEFAULTS });
-  fs.rmSync(dir, { recursive: true, force: true });
-});
+const { buildBundle } = require('../tools/lib/bundle.js');
+const { pageTarget, portFree, pickPort } = require('../tools/lib/client.js');
+const { compareVersions, fetchLatestRelease } = require('../tools/lib/updates.js');
+const config = require('../tools/lib/config.js');
 
 test('buildBundle: id стабилен, код разбирается движком', () => {
   const a = buildBundle(path.join(process.cwd(), 'inject'));

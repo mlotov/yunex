@@ -1,7 +1,7 @@
 'use strict';
 /* Быстрая оценка выражения в уже запущенном клиенте: node tools/eval.js "expr" */
-const { Cdp } = require('../launcher/cdp');
-const { findAttachablePort, defaultDataDir } = require('../launcher/client');
+const { Cdp } = require('./lib/cdp');
+const { findAttachablePort, defaultDataDir } = require('./lib/client');
 
 (async () => {
   const expr = process.argv.slice(2).join(' ');

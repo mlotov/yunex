@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BUNDLE_FILE = path.join(__dirname, '..', 'inject', 'dist', 'bundle.js');
+const BUNDLE_FILE = path.join(__dirname, '..', '..', 'inject', 'dist', 'bundle.js');
 
 function readBundle(injectDir) {
   const file = injectDir ? path.join(injectDir, 'dist', 'bundle.js') : BUNDLE_FILE;

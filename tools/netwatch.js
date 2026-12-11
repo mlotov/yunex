@@ -8,8 +8,8 @@
 
    Считаются реальные байты «по проводу» (encodedDataLength: после сжатия, с учётом
    оборванных загрузок). Трафик самой оболочки Electron и других процессов не виден. */
-const { Cdp } = require('../launcher/cdp');
-const { findAttachablePort, defaultDataDir } = require('../launcher/client');
+const { Cdp } = require('./lib/cdp');
+const { findAttachablePort, defaultDataDir } = require('./lib/client');
 
 const minutes = Number(process.argv[2]) || 0;
 const reqs = new Map(); // requestId -> { host, url, range, status, bytes, type }

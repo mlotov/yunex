@@ -416,6 +416,20 @@ export function createCatalog(options) {
     return fallback && C.audioUrl(fallback) ? fallback : null;
   }
 
+  /**
+   * Есть ли восстановленная версия для этого ID. Синхронно: индикаторы в
+   * списках треков не должны ждать сеть на каждый кадр.
+   * @param {string} key
+   */
+  function has(key) {
+    return !!(cache && cache.entries.has(String(key)));
+  }
+
+  /** @param {string} key */
+  function record(key) {
+    return cache ? cache.entries.get(String(key)) || null : null;
+  }
+
   function state() {
     const restored = cache
       ? [...cache.entries.values()].reduce((n, r) => n + Number(r.synthetic), 0)
@@ -506,6 +520,8 @@ export function createCatalog(options) {
     state,
     search,
     url,
+    has,
+    record,
     onChange,
   };
 }

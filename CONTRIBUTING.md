@@ -43,7 +43,7 @@
 ## Стиль кода
 
 - Общий стиль задают Prettier и ESLint; форматирование — `npm run format`.
-- `launcher/` и `tools/` — CommonJS (`require`), `inject/` — ES-модули.
+- `tools/` — CommonJS (`require`), `inject/` — ES-модули.
 - В новом коде используйте JSDoc-типы: `npm run typecheck` проверяет их через
   `tsc --noEmit`.
 - Не добавляйте зависимости без необходимости: приложение должно собираться

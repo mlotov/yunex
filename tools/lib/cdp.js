@@ -47,7 +47,7 @@ class Cdp {
         }
       });
       // Раньше при ошибке подключения промис open() не отклонялся и висел вечно,
-      // из-за чего attach()/ensureClient()/tick() в main.js застревали навсегда.
+      // из-за чего attach()/ensureClient()/tick() лаунчера застревали навсегда.
       ws.on('close', () => {
         const e = new Error('CDP closed');
         if (!opened) reject(e);

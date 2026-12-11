@@ -9,6 +9,8 @@ import { createCatalog } from './catalog.js';
 import { createNative } from './native.js';
 import { createFast } from './fast.js';
 import { createPlayer } from './player.js';
+import { createPlaylist } from './playlist.js';
+import { createCensor } from './censor.js';
 import { installBoot } from './boot.js';
 import { installUi } from './ui/index.js';
 
@@ -21,8 +23,9 @@ import { installUi } from './ui/index.js';
   const native = createNative();
   const fast = createFast({ settings });
   const player = createPlayer({ catalog, fast });
+  const playlist = createPlaylist({ catalog });
 
-  const Y = { settings, catalog, native, fast, player };
+  const Y = { settings, catalog, native, fast, player, playlist };
 
   // Публичный фасад не перечисляется в Object.keys(window) и не мешает
   // остальным скриптам страницы.
@@ -37,5 +40,45 @@ import { installUi } from './ui/index.js';
   Y.uiOpen = () => Y.ui.open();
   Y.uiState = () => Y.ui.state();
 
+  /** Полная выгрузка: патчи, точки, бейджи и скрипт страницы. */
+  Y.unmount = () => {
+    try {
+      Y.censor?.stop();
+      Y.ui?.unmount?.();
+      playlist.unmount?.();
+      document.querySelectorAll('[data-ymu],[data-ymu-track]').forEach((n) => {
+        n.removeAttribute('data-ymu');
+        n.removeAttribute('data-ymu-track');
+      });
+      document.querySelectorAll('.ymu-cbadge').forEach((n) => n.remove());
+      document.getElementById('ymu-host')?.remove();
+      document.getElementById('ymu-style')?.remove();
+      document.getElementById('ymu-censor-style')?.remove();
+    } catch {
+      /* best effort */
+    }
+  };
+
+  Y.censor = createCensor({
+    catalog,
+    settings,
+    playlist,
+    player,
+    native,
+    onStatus: (text, error) => Y.ui?.toast?.(text, error),
+  });
+  Y.censor.start();
+
   installBoot(Y);
+
+  // Маркер живой сборки: ставится только после успешной установки. Инжектор
+  // сравнивает его со своим id и перезагружает страницу, если код старее.
+  const bundleId = W.__YUNEX_BUNDLE_ID__;
+  if (bundleId) {
+    try {
+      Object.defineProperty(W, '__YMU_BUNDLE__', { value: bundleId, configurable: true });
+    } catch {
+      /* маркер не влияет на работу интерфейса */
+    }
+  }
 })();

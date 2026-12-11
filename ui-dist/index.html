@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Yunex</title>
+    <style>
+      :root {
+        --ym-bg: #0c0c0c;
+        --ym-bg-elev: #181818;
+        --ym-bg-hover: #222;
+        --ym-border: #2a2a2a;
+        --ym-text: #fff;
+        --ym-text-sec: #a0a0a0;
+        --ym-text-muted: #6b6b6b;
+        --ym-accent: #ffcc00;
+        --ym-accent-hover: #ffe033;
+        --ym-accent-dim: #3d3200;
+        --ym-success: #3dd68c;
+        --ym-danger: #ff6b6b;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--ym-bg);
+        color: var(--ym-text);
+        font:
+          13px/1.45 system-ui,
+          -apple-system,
+          'Segoe UI',
+          'YS Text',
+          sans-serif;
+        user-select: none;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 16px 16px 12px;
+        -webkit-app-region: drag;
+      }
+      .mark {
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        background: var(--ym-bg-elev);
+        box-shadow: inset 0 0 0 1px #262626;
+        display: grid;
+        place-items: center;
+        flex: none;
+      }
+      .waves {
+        display: flex;
+        align-items: center;
+        gap: 3px;
+      }
+      .waves i {
+        display: block;
+        width: 3px;
+        border-radius: 4px;
+        background: linear-gradient(180deg, var(--ym-accent-hover), #f5a800);
+        height: 13px;
+      }
+      .waves i:nth-child(2) {
+        height: 21px;
+      }
+      .waves i:nth-child(3) {
+        height: 29px;
+      }
+      .waves i:nth-child(4) {
+        height: 14px;
+      }
+      .waves i:nth-child(5) {
+        height: 23px;
+      }
+      .waves i:nth-child(6) {
+        height: 12px;
+      }
+      .head-text {
+        flex: 1;
+        min-width: 0;
+      }
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 750;
+        letter-spacing: -0.2px;
+      }
+      .sub {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: var(--ym-text-sec);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--ym-text-muted);
+        flex: none;
+      }
+      .dot.on {
+        background: var(--ym-success);
+        box-shadow: 0 0 0 2px rgba(61, 214, 140, 0.16);
+      }
+      .dot.warn {
+        background: var(--ym-danger);
+      }
+      .close {
+        -webkit-app-region: no-drag;
+        border: 0;
+        background: transparent;
+        color: var(--ym-text-sec);
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        font-size: 18px;
+        cursor: pointer;
+      }
+      .close:hover {
+        background: var(--ym-bg-hover);
+        color: var(--ym-text);
+      }
+      main {
+        padding: 0 16px 16px;
+      }
+      .btn-row {
+        display: flex;
+        gap: 8px;
+        margin: 4px 0 14px;
+      }
+      .btn {
+        flex: 1;
+        border: 1px solid var(--ym-border);
+        background: var(--ym-bg-elev);
+        color: var(--ym-text);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font: inherit;
+        font-weight: 600;
+        font-size: 12px;
+        cursor: pointer;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease;
+      }
+      .btn:hover {
+        background: var(--ym-bg-hover);
+        border-color: #3a3a3a;
+      }
+      .btn.primary {
+        background: var(--ym-accent);
+        color: #171200;
+        border-color: var(--ym-accent);
+      }
+      .btn.primary:hover {
+        background: var(--ym-accent-hover);
+        border-color: var(--ym-accent-hover);
+      }
+      .section {
+        border-top: 1px solid #1e1e1e;
+        padding: 12px 0 4px;
+      }
+      .section-title {
+        margin: 0 0 8px;
+        font-size: 9px;
+        font-weight: 750;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+        color: var(--ym-text-muted);
+      }
+      .line {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 5px 0;
+        font-size: 12px;
+        color: var(--ym-text-sec);
+      }
+      .line b {
+        color: var(--ym-text);
+        font-weight: 600;
+        text-align: right;
+        overflow-wrap: anywhere;
+      }
+      .set-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 0;
+      }
+      .set-text {
+        flex: 1;
+        min-width: 0;
+      }
+      .set-text strong {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .set-hint {
+        display: block;
+        margin-top: 2px;
+        font-size: 10px;
+        color: var(--ym-text-muted);
+        line-height: 1.35;
+      }
+      .sw {
+        position: relative;
+        width: 40px;
+        height: 22px;
+        border: 0;
+        border-radius: 999px;
+        background: #303030;
+        flex: none;
+        padding: 0;
+        cursor: pointer;
+        transition: background 0.18s ease;
+      }
+      .sw::after {
+        content: '';
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #9a9a9a;
+        transition:
+          transform 0.18s ease,
+          background 0.18s ease;
+      }
+      .sw[aria-checked='true'] {
+        background: var(--ym-accent);
+      }
+      .sw[aria-checked='true']::after {
+        transform: translateX(18px);
+        background: #171200;
+      }
+      .toast {
+        position: fixed;
+        left: 16px;
+        right: 16px;
+        bottom: 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #1d1d1d;
+        border: 1px solid #333;
+        font-size: 11.5px;
+        box-shadow: 0 8px 24px #000a;
+        opacity: 0;
+        transform: translateY(6px);
+        transition:
+          opacity 0.18s ease,
+          transform 0.18s ease;
+        pointer-events: none;
+      }
+      .toast.show {
+        opacity: 1;
+        transform: none;
+      }
+      .toast.error {
+        border-color: rgba(255, 107, 107, 0.4);
+        color: #ffd7d7;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="mark" aria-hidden="true">
+        <span class="waves"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </span>
+      <div class="head-text">
+        <h1>Yunex</h1>
+        <p class="sub"><span class="dot" id="dot"></span><span id="state-text">Загрузка…</span></p>
+      </div>
+      <button class="close" id="hide" aria-label="Свернуть в трей" title="Свернуть в трей">
+        ×
+      </button>
+    </header>
+    <main>
+      <div class="btn-row">
+        <button class="btn primary" id="open-panel">Открыть панель</button>
+        <button class="btn" id="refresh">Обновить базу</button>
+      </div>
+
+      <section class="section">
+        <h2 class="section-title">Клиент</h2>
+        <div class="line"><span>Состояние</span><b id="s-state">—</b></div>
+        <div class="line"><span>CDP</span><b id="s-cdp">—</b></div>
+        <div class="line"><span>Порт</span><b id="s-port">—</b></div>
+        <div class="line"><span>Версия клиента</span><b id="s-client-version">—</b></div>
+        <div class="line"><span>База</span><b id="s-catalog">—</b></div>
+        <div class="line"><span>Yunex Uncensored</span><b id="s-playlist">не создан</b></div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">Приложение</h2>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Запускать Яндекс Музыку с Yunex</strong>
+            <span class="set-hint">Открывать клиент автоматически при старте</span>
+          </div>
+          <button class="sw" id="opt-start-client" role="switch" aria-checked="false"></button>
+        </div>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Автозапуск Yunex</strong>
+            <span class="set-hint">Запускать при входе в Windows</span>
+          </div>
+          <button class="sw" id="opt-auto-start" role="switch" aria-checked="false"></button>
+        </div>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Проверять обновления</strong>
+            <span class="set-hint">Раз в сутки, через GitHub</span>
+          </div>
+          <button class="sw" id="opt-check-updates" role="switch" aria-checked="true"></button>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">Сервис</h2>
+        <div class="btn-row">
+          <button class="btn" id="restart">Перезапустить клиент</button>
+          <button class="btn" id="check-now">Проверить обновления</button>
+        </div>
+        <div class="line"><span>Версия Yunex</span><b id="s-version">—</b></div>
+      </section>
+    </main>
+    <div class="toast" id="toast" role="status"></div>
+
+    <script>
+      const api = window.__TAURI__;
+      const invoke = api.core.invoke;
+      const listen = api.event.listen;
+      const $ = (id) => document.getElementById(id);
+      let toastTimer = 0;
+
+      function toast(text, error) {
+        const node = $('toast');
+        node.textContent = text;
+        node.classList.toggle('error', !!error);
+        node.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => node.classList.remove('show'), 3600);
+      }
+
+      const STATE_LABELS = {
+        idle: 'Ожидание',
+        launching: 'Запуск клиента…',
+        attached: 'Подключение к странице',
+        injected: 'Работает',
+        closed: 'Клиент закрыт',
+      };
+
+      function render(payload) {
+        const status = payload.status || {};
+        const settings = payload.settings || {};
+        const connected = !!status.connected;
+        $('dot').className = 'dot' + (connected ? ' on' : status.state === 'closed' ? ' warn' : '');
+        $('state-text').textContent = STATE_LABELS[status.state] || status.state || '—';
+        $('s-state').textContent = STATE_LABELS[status.state] || status.state || '—';
+        $('s-cdp').textContent = connected ? 'активен' : 'нет';
+        $('s-port').textContent = status.port ? String(status.port) : '—';
+        $('s-client-version').textContent = status.version || '—';
+        $('s-catalog').textContent = status.catalog || '—';
+        $('s-playlist').textContent = status.playlistKind || 'не создан';
+        $('s-version').textContent = payload.version || '—';
+        setSwitch('opt-start-client', settings.startClientWithApp);
+        setSwitch('opt-auto-start', settings.autoStart);
+        setSwitch('opt-check-updates', settings.checkUpdates);
+      }
+
+      function setSwitch(id, value) {
+        $(id).setAttribute('aria-checked', String(value === true));
+      }
+
+      async function load() {
+        try {
+          render(await invoke('get_status'));
+        } catch (e) {
+          toast('Не удалось получить состояние: ' + e, true);
+        }
+      }
+
+      function toggle(id, key) {
+        const current = $(id).getAttribute('aria-checked') === 'true';
+        const next = !current;
+        setSwitch(id, next);
+        invoke('set_app_setting', { key, value: next }).catch((e) =>
+          toast('Не удалось сохранить настройку: ' + e, true),
+        );
+      }
+
+      $('hide').addEventListener('click', () => invoke('hide_status_window'));
+      $('open-panel').addEventListener('click', () => {
+        invoke('open_panel');
+        toast('Открываем панель в Яндекс Музыке…');
+      });
+      $('refresh').addEventListener('click', () => {
+        invoke('refresh_catalog');
+        toast('Обновляем базу треков…');
+      });
+      $('restart').addEventListener('click', () => {
+        invoke('restart_client');
+        toast('Перезапускаем Яндекс Музыку…');
+      });
+      $('check-now').addEventListener('click', () => {
+        invoke('check_updates');
+        toast('Проверяем обновления…');
+      });
+      $('opt-start-client').addEventListener('click', () =>
+        toggle('opt-start-client', 'startClientWithApp'),
+      );
+      $('opt-auto-start').addEventListener('click', () => toggle('opt-auto-start', 'autoStart'));
+      $('opt-check-updates').addEventListener('click', () =>
+        toggle('opt-check-updates', 'checkUpdates'),
+      );
+
+      listen('yunex://status', () => load());
+      listen('yunex://update', (event) => {
+        const data = event.payload || {};
+        if (data.available)
+          toast('Доступна версия ' + data.version + ' — откройте страницу релизов');
+        else if (data.error) toast('Не удалось проверить обновления', true);
+        else toast('Установлена последняя версия ' + data.version);
+      });
+
+      load();
+      setInterval(load, 4000);
+    </script>
+  </body>
+</html>

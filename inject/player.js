@@ -23,6 +23,7 @@ export function createPlayer(options) {
   let req = null;
   let scans = 0;
   let hooked = 0;
+  let lastKey = '';
   const patched = new WeakSet();
   const inspected = new WeakSet();
 
@@ -75,6 +76,7 @@ export function createPlayer(options) {
     const single = async function (...args) {
       const request = args[0] || {};
       const key = trackId(request.trackId);
+      if (key) lastKey = key;
       if (nativeId(key)) {
         let url = null;
         try {
@@ -104,6 +106,7 @@ export function createPlayer(options) {
       const batch = async function (...args) {
         const request = args[0] || {};
         const ids = Array.isArray(request.trackIds) ? request.trackIds.map((x) => trackId(x)) : [];
+        if (ids.length === 1) lastKey = ids[0];
         if (!enabled || !ids.some(nativeId)) return Reflect.apply(originalBatch, this, args);
         let result;
         try {
@@ -259,6 +262,7 @@ export function createPlayer(options) {
       enabled,
       count: catalog.size,
       hooked,
+      trackId: lastKey,
       media: !!lastMedia,
       src: lastMedia ? String(lastMedia.currentSrc || lastMedia.src || '') : '',
     }),

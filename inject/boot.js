@@ -59,4 +59,27 @@ export function installBoot(Y) {
     if (changes.enabled) applyCatalog();
   });
   Y.catalog.init().then(applyCatalog, applyCatalog);
+
+  // Плейлист мог быть удалён вручную в YM — проверяем сохранённый kind.
+  const syncPlaylist = () => {
+    try {
+      const task = Y.playlist?.sync?.(false);
+      // У синхронизации нет пользователя: ошибки сети не должны всплывать
+      // как необработанный rejection.
+      if (task && typeof task.catch === 'function') task.catch(() => {});
+      return task;
+    } catch {
+      return null;
+    }
+  };
+  setTimeout(syncPlaylist, 2500);
+  // Проверка дешёвая (список плейлистов, а не сам плейлист), поэтому ручное
+  // удаление в клиенте замечается за считанные секунды. Свёрнутое окно не
+  // опрашиваем: при возврате состояние проверит visibilitychange.
+  setInterval(() => {
+    if (!document.hidden) syncPlaylist();
+  }, 10_000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncPlaylist();
+  });
 }

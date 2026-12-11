@@ -1,21 +1,8 @@
 {
   "name": "yunex",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Компаньон для Яндекс Музыки: восстановление цензурированных треков",
-  "main": "main.js",
-  "scripts": {
-    "start": "electron .",
-    "build:inject": "node tools/build-inject.js",
-    "prestart": "npm run build:inject",
-    "check": "node tools/check.js",
-    "test": "node --test",
-    "lint": "eslint .",
-    "format": "prettier --write .",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.inject.json",
-    "pack": "npm run build:inject && node tools/pack.js",
-    "dist": "npm run build:inject && electron-builder --win nsis --x64",
-    "dist:dir": "npm run build:inject && electron-builder --win --x64 --dir"
-  },
+  "private": true,
   "author": "Yunex",
   "license": "ISC",
   "repository": {
@@ -26,65 +13,22 @@
     "node": ">=18"
   },
   "type": "commonjs",
-  "build": {
-    "appId": "com.yunex.desktop",
-    "productName": "Yunex",
-    "copyright": "Yunex",
-    "directories": {
-      "output": "dist",
-      "buildResources": "assets"
-    },
-    "files": [
-      "main.js",
-      "launcher/**/*",
-      "inject/**/*",
-      "assets/icon.png",
-      "README.md",
-      "package.json"
-    ],
-    "asar": true,
-    "compression": "maximum",
-    "electronFuses": {
-      "runAsNode": false,
-      "enableCookieEncryption": true,
-      "enableNodeOptionsEnvironmentVariable": false,
-      "enableNodeCliInspectArguments": false,
-      "enableEmbeddedAsarIntegrityValidation": true,
-      "onlyLoadAppFromAsar": true
-    },
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "assets/icon.ico",
-      "artifactName": "Yunex-Setup-${version}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Yunex",
-      "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false,
-      "installerIcon": "assets/icon.ico",
-      "uninstallerIcon": "assets/icon.ico",
-      "installerHeaderIcon": "assets/icon.ico",
-      "artifactName": "Yunex-Setup-${version}.${ext}"
-    }
+  "scripts": {
+    "build:inject": "node tools/build-inject.js",
+    "check": "node tools/check.js",
+    "test": "node --test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.inject.json",
+    "app:dev": "node tools/tauri.js run",
+    "app:build": "node tools/tauri.js build",
+    "app:check": "node tools/tauri.js check",
+    "app:bundle": "node tools/tauri.js bundle"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
-    "electron": "^45.6.1",
-    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
