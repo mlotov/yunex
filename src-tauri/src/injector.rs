@@ -210,6 +210,14 @@ impl Injector {
 
     pub fn detach(&mut self) {
         if let Some(mut cdp) = self.cdp.take() {
+            // Снимаем регистрацию скрипта до закрытия соединения: иначе
+            // после выхода бандл продолжит внедряться на каждой навигации.
+            if let Some(id) = self.script_id.take() {
+                let _ = cdp.send(
+                    "Page.removeScriptToEvaluateOnNewDocument",
+                    json!({ "identifier": id }),
+                );
+            }
             cdp.close();
         }
         self.script_id = None;

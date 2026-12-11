@@ -177,8 +177,11 @@ impl Manager {
             delete window.__YMU;\
             return true;\
         }catch(e){return false;}})()";
-        if let Err(e) = self.injector.evaluate(expr, false) {
-            crate::ylog!("page cleanup on exit failed: {}", e);
+        match self.injector.evaluate(expr, false) {
+            // Выражение возвращает true только если дошло до конца: false
+            // означает исключение на раннем шаге, и страница не очищена.
+            Ok(value) => crate::ylog!("page cleanup on exit: {}", value),
+            Err(e) => crate::ylog!("page cleanup on exit failed: {}", e),
         }
         self.injector.detach();
         crate::ylog!("shutdown: injector detached, page cleaned");

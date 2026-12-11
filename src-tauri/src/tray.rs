@@ -160,6 +160,7 @@ fn send(app: &AppHandle, command: Command) {
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
+    crate::ylog!("tray menu: {}", id);
     match id {
         "open" => send(app, Command::OpenPanel),
         "refresh" => send(app, Command::RefreshCatalog),
@@ -220,6 +221,17 @@ fn on_menu(app: &AppHandle, id: &str) {
         "quit" => {
             // Менеджер сам снимет инжект/очистит страницу и выйдет (shutdown()).
             send(app, Command::Shutdown);
+            // Страховка: если поток менеджера завис (например, на длинной
+            // операции с клиентом) и штатный выход не начался, выходим
+            // принудительно через 4 секунды — висящий Yunex хуже, чем
+            // пропущенная очистка страницы (соединение с CDP всё равно
+            // рвётся вместе с процессом, и скрипт не перерегистрируется).
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                crate::ylog!("quit: manager did not exit within 4s, forcing exit");
+                app.exit(0);
+            });
         }
         _ => {}
     }

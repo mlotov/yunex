@@ -514,6 +514,14 @@ form.search {
 .field::placeholder {
   color: var(--ym-text-muted);
 }
+/* У input[type=search] Chromium рисует собственный крестик очистки внутри
+   поля — рядом с нашей кнопкой .clear получалось два крестика. Прячем
+   нативный, остаётся только кнопка панели. */
+.field::-webkit-search-cancel-button,
+.field::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .clear {
   border: 0;
   background: transparent;
