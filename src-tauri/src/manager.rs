@@ -448,7 +448,14 @@ impl Manager {
             "window.__YMU&&window.__YMU.uiOpen?window.__YMU.uiOpen():false",
             false,
         ) {
-            Ok(_) => {}
+            Ok(_) => {
+                // Панель живёт в окне клиента: показываем и само окно,
+                // иначе повторный запуск Yunex «ничего не делает» —
+                // панель открывается где-то под другими окнами.
+                if let Some(exe) = self.client_exe() {
+                    client::focus_client_window(&exe);
+                }
+            }
             Err(e) => crate::ylog!("open panel failed: {}", e),
         }
     }

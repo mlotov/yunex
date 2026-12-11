@@ -22,7 +22,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, BOOL, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    CloseHandle, BOOL, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
@@ -35,12 +35,15 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE,
+    AttachThreadInput, GetCurrentThreadId, GetProcessTimes, OpenProcess, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 #[cfg(windows)]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
 };
 
 fn push_ps_command(cmd: &mut Command, script: &str) {
@@ -493,6 +496,121 @@ pub fn stop_client(exe: &Path) -> bool {
     }
     std::thread::sleep(Duration::from_millis(300));
     pids_for_exe(exe).is_empty()
+}
+
+/// Кандидат в главное окно клиента: самое большое видимое окно его
+/// процессов (у Electron-клиента это главное окно, мелкие — тултипы
+/// и служебные окна).
+#[cfg(windows)]
+struct FocusTarget {
+    pids: Vec<u32>,
+    hwnd: HWND,
+    area: i64,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn focus_candidate(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let target = &mut *(lparam as *mut FocusTarget);
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if !target.pids.contains(&pid) {
+        return 1;
+    }
+    let mut rect: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return 1;
+    }
+    let width = (rect.right - rect.left).max(0) as i64;
+    let height = (rect.bottom - rect.top).max(0) as i64;
+    let area = width * height;
+    if area > target.area {
+        target.hwnd = hwnd;
+        target.area = area;
+    }
+    1
+}
+
+/// Поднять окно уже запущенного клиента на передний план (свёрнуто —
+/// развернуть). Нужно повторному запуску Yunex и клику по трею: панель
+/// открывается внутри окна клиента, и без фокуса пользователь не видит,
+/// что приложение уже работает.
+pub fn focus_client_window(exe: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let pids = pids_for_exe(exe);
+        if pids.is_empty() {
+            return false;
+        }
+        let mut target = FocusTarget {
+            pids,
+            hwnd: std::ptr::null_mut(),
+            area: 0,
+        };
+        unsafe {
+            EnumWindows(
+                Some(focus_candidate),
+                &mut target as *mut FocusTarget as LPARAM,
+            );
+            if target.hwnd.is_null() {
+                return false;
+            }
+            if IsIconic(target.hwnd) != 0 {
+                ShowWindow(target.hwnd, SW_RESTORE);
+            }
+            // Фоновому потоку Windows не даст стать foreground «просто
+            // так»: Alt снимает foreground-lock (система разрешает
+            // следующий SetForegroundWindow этому же процессу), а
+            // присоединение к потоку активного окна добивает случай,
+            // когда Alt не хватило. Один приём не всегда проходит
+            // (рабочий стол оболочки — капризный случай), поэтому
+            // повторяем с проверкой, пока окно не станет активным.
+            let current = GetCurrentThreadId();
+            let mut focused = false;
+            let mut attached_any = false;
+            for _ in 0..5 {
+                keybd_event(VK_MENU as u8, 0, 0, 0);
+                keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+                let foreground = GetForegroundWindow();
+                let mut foreground_pid = 0u32;
+                let foreground_thread = if foreground.is_null() {
+                    0
+                } else {
+                    GetWindowThreadProcessId(foreground, &mut foreground_pid)
+                };
+                let attached = foreground_thread != 0
+                    && foreground_thread != current
+                    && AttachThreadInput(current, foreground_thread, 1) != 0;
+                attached_any |= attached;
+                BringWindowToTop(target.hwnd);
+                focused = SetForegroundWindow(target.hwnd) != 0;
+                let confirmed = GetForegroundWindow() == target.hwnd;
+                if attached {
+                    AttachThreadInput(current, foreground_thread, 0);
+                }
+                if confirmed {
+                    focused = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            crate::ylog!(
+                "focus client window: hwnd={:?} attached={} set_foreground={} foreground={}",
+                target.hwnd as usize,
+                attached_any,
+                focused,
+                GetForegroundWindow() == target.hwnd
+            );
+            focused
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        false
+    }
 }
 
 /// Версия клиента из ресурсов exe (для диагностики).

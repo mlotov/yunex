@@ -12,6 +12,7 @@ pub mod injector;
 pub mod log;
 pub mod manager;
 pub mod settings;
+pub mod single_instance;
 pub mod tray;
 pub mod updates;
 
@@ -102,6 +103,17 @@ fn hide_status_window(app: tauri::AppHandle) {
 }
 
 pub fn run() {
+    // Единственный экземпляр: если Yunex уже запущен, этот процесс только
+    // будит первый (панель в клиенте откроет он) и сразу завершается —
+    // без второго значка в трее, watchdog и горячей клавиши.
+    // Guard держит мьютекс до конца run(): пока жив кадр, второй запуск
+    // видит, что слот занят.
+    let _instance = match single_instance::claim() {
+        Some(guard) => guard,
+        None => return,
+    };
+    let activate_event = _instance.event_handle();
+
     // Глобальная горячая клавиша панели: Ctrl+Shift+Y, как в Electron-версии.
     let shortcut = tauri_plugin_global_shortcut::Shortcut::new(
         Some(
@@ -151,6 +163,9 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let tx = manager::spawn(handle.clone(), settings.clone(), status.clone());
+            // Следующие запуски будят этот экземпляр через событие:
+            // watcher превращает сигнал в открытие панели/окна статуса.
+            single_instance::spawn_watcher(activate_event, handle.clone(), tx.clone());
             app.manage(AppState {
                 tx,
                 status,
