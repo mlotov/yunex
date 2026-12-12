@@ -12,6 +12,7 @@ pub mod heartbeat;
 pub mod injector;
 pub mod log;
 pub mod manager;
+pub mod reports;
 pub mod settings;
 pub mod single_instance;
 pub mod tray;
@@ -120,6 +121,67 @@ fn set_page_setting(state: State<AppState>, key: String, value: bool) {
 #[tauri::command]
 fn check_updates(state: State<AppState>) {
     let _ = state.tx.send(Command::CheckUpdates);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TelegramState {
+    configured: bool,
+    chat_id: String,
+}
+
+#[tauri::command]
+fn get_telegram_state() -> TelegramState {
+    let cfg = reports::load_config(&settings::data_dir());
+    TelegramState {
+        configured: reports::is_configured(&cfg),
+        chat_id: cfg.chat_id,
+    }
+}
+
+/// Сохранить токен бота и chat_id локально (telegram.json в каталоге данных).
+/// Токен обратно фронтенду не возвращается: get_telegram_state отдаёт только
+/// факт настройки и chat_id.
+#[tauri::command]
+fn set_telegram_config(token: String, chat_id: String) -> Result<(), String> {
+    let token = token.trim().to_string();
+    let chat_id = chat_id.trim().to_string();
+    if token.is_empty() && chat_id.is_empty() {
+        return reports::save_config(
+            &settings::data_dir(),
+            &reports::TelegramConfig::default(),
+        );
+    }
+    // Пустой токен при уже сохранённом — оставить старый (поле в UI не показывает
+    // существующий токен, меняется только chat_id).
+    let dir = settings::data_dir();
+    let existing = reports::load_config(&dir);
+    let token = if token.is_empty() {
+        existing.bot_token.clone()
+    } else {
+        token
+    };
+    if token.is_empty() || chat_id.is_empty() {
+        return Err("Укажите и токен бота, и chat_id".to_string());
+    }
+    if !token.contains(':') || token.len() < 20 {
+        return Err("Похоже, токен бота некорректен: ожидается формат 123456789:AA...".to_string());
+    }
+    reports::save_config(
+        &dir,
+        &reports::TelegramConfig { bot_token: token, chat_id },
+    )
+}
+
+#[tauri::command]
+fn test_telegram() -> Result<String, String> {
+    let cfg = reports::load_config(&settings::data_dir());
+    if !reports::is_configured(&cfg) {
+        return Err("Сначала укажите токен бота и chat_id и сохраните их".to_string());
+    }
+    reports::send_telegram(&cfg, "Yunex: тестовое сообщение о цензуре — всё работает.")
+        .map_err(|e| format!("Не удалось отправить в Telegram: {e}"))?;
+    Ok("Тестовое сообщение отправлено в Telegram".to_string())
 }
 
 #[tauri::command]
@@ -287,7 +349,9 @@ pub fn run() {
             }));
 
             let handle = app.handle().clone();
-            let hb_port = heartbeat::start();
+            let hb_port = heartbeat::start(Arc::new(reports::ReportService::new(
+                data_dir.clone(),
+            )));
             let tx = manager::spawn(handle.clone(), settings.clone(), status.clone(), hb_port);
             // Следующие запуски будят этот экземпляр через событие:
             // watcher превращает сигнал в открытие панели/окна статуса.
@@ -321,6 +385,9 @@ pub fn run() {
             set_app_setting,
             set_page_setting,
             check_updates,
+            get_telegram_state,
+            set_telegram_config,
+            test_telegram,
             show_status_window,
             hide_status_window,
             set_hotkey,

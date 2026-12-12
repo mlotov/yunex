@@ -416,6 +416,32 @@
         outline: 2px solid rgba(255, 204, 0, 0.55);
         outline-offset: 1px;
       }
+      .tg-input {
+        flex: 1;
+        min-width: 0;
+        border: 1px solid var(--ym-glass-border);
+        background: var(--ym-glass);
+        -webkit-backdrop-filter: var(--ym-blur);
+        backdrop-filter: var(--ym-blur);
+        box-shadow: var(--ym-glass-rim);
+        color: var(--ym-text);
+        border-radius: 10px;
+        padding: 6px 10px;
+        font: inherit;
+        font-size: 11.5px;
+        font-weight: 600;
+        transition:
+          background 0.18s var(--ym-ease-out),
+          border-color 0.18s var(--ym-ease-out);
+      }
+      .tg-input::placeholder {
+        color: var(--ym-text-sec);
+        font-weight: 400;
+      }
+      .tg-input:focus {
+        outline: 2px solid rgba(255, 204, 0, 0.55);
+        outline-offset: 1px;
+      }
       .log-view {
         margin: 0 0 14px;
         padding: 10px 12px;
@@ -523,6 +549,26 @@
       </section>
 
       <section class="section">
+        <h2 class="section-title">Сообщения о цензуре</h2>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Telegram-бот</strong>
+            <span class="set-hint" id="tg-state">Не настроен: сообщения из меню «Сообщить о цензуре» сохраняются только в локальный журнал</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <input class="tg-input" id="tg-token" type="password" autocomplete="off" spellcheck="false" placeholder="Токен бота, например 123456789:AA…" />
+        </div>
+        <div class="set-row">
+          <input class="tg-input" id="tg-chat" type="text" autocomplete="off" spellcheck="false" placeholder="chat_id (ваш ID в Telegram)" />
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="tg-save">Сохранить</button>
+          <button class="btn" id="tg-test">Отправить тест</button>
+        </div>
+      </section>
+
+      <section class="section">
         <h2 class="section-title">Сервис</h2>
         <div class="btn-row">
           <button class="btn" id="restart">Перезапустить клиент</button>
@@ -593,6 +639,7 @@
       async function load() {
         try {
           render(await invoke('get_status'));
+          refreshTelegramState();
           if (!$('log-view').hidden) refreshLog();
         } catch (e) {
           toast('Не удалось получить состояние: ' + e, true);
@@ -689,6 +736,51 @@
           })
           .catch((e) => toast('Не удалось прочитать журнал: ' + e, true));
       }
+
+      // Сообщения о цензуре в Telegram: токен хранится только локально в
+      // telegram.json, обратно в UI он не возвращается (только факт настройки).
+      let telegramConfigured = false;
+
+      async function refreshTelegramState() {
+        try {
+          const state = await invoke('get_telegram_state');
+          telegramConfigured = !!state.configured;
+          $('tg-state').textContent = telegramConfigured
+            ? 'Настроен: сообщения из меню «Сообщить о цензуре» уходят в Telegram'
+            : 'Не настроен: сообщения из меню «Сообщить о цензуре» сохраняются только в локальный журнал';
+          if (state.chatId && !$('tg-chat').value) $('tg-chat').value = state.chatId;
+          $('tg-token').placeholder = telegramConfigured
+            ? 'Токен уже сохранён — введите новый, чтобы заменить'
+            : 'Токен бота, например 123456789:AA…';
+        } catch {
+          /* состояние Telegram не критично для остальных настроек */
+        }
+      }
+
+      $('tg-save').addEventListener('click', async () => {
+        const token = $('tg-token').value.trim();
+        const chatId = $('tg-chat').value.trim();
+        try {
+          await invoke('set_telegram_config', { token, chatId });
+          $('tg-token').value = '';
+          await refreshTelegramState();
+          toast(token || chatId ? 'Настройки Telegram сохранены' : 'Настройки Telegram очищены');
+        } catch (e) {
+          toast('Не удалось сохранить настройки Telegram: ' + e, true);
+        }
+      });
+      $('tg-test').addEventListener('click', async () => {
+        const btn = $('tg-test');
+        btn.disabled = true;
+        try {
+          const text = await invoke('test_telegram');
+          toast(text || 'Тестовое сообщение отправлено');
+        } catch (e) {
+          toast(String(e), true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
 
       // Горячая клавиша: клик включает захват следующего сочетания.
       let capturingHotkey = false;

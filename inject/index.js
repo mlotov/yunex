@@ -11,6 +11,7 @@ import { createFast } from './fast.js';
 import { createPlayer } from './player.js';
 import { createPlaylist } from './playlist.js';
 import { createCensor } from './censor.js';
+import { createReport } from './report.js';
 import { startHeartbeat } from './heartbeat.js';
 import { installBoot } from './boot.js';
 import { installUi } from './ui/index.js';
@@ -49,6 +50,7 @@ import { installUi } from './ui/index.js';
   Y.unmount = () => {
     try {
       stopHeartbeat();
+      Y.report?.stop();
       Y.censor?.stop();
       Y.ui?.unmount?.();
       playlist.unmount?.();
@@ -74,6 +76,14 @@ import { installUi } from './ui/index.js';
     onStatus: (text, error) => Y.ui?.toast?.(text, error),
   });
   Y.censor.start();
+
+  // Пункт «Сообщить о цензуре» в меню ⋯ Яндекс Музыки.
+  Y.report = createReport({
+    native,
+    onStatus: (text, error) => Y.ui?.toast?.(text, error),
+  });
+  Y.report.start();
+
   stopHeartbeat = startHeartbeat(Y);
 
   installBoot(Y);

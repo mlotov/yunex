@@ -41,3 +41,10 @@ pub const PORT_FILE: &str = "port.json";
 
 pub const UPDATE_REPO: &str = "mlotov/yunex";
 pub const RELEASES_URL: &str = "https://github.com/mlotov/yunex/releases";
+
+/// Настройки Telegram-бота для сообщений о цензуре (токен — только локально).
+pub const TELEGRAM_CONFIG_FILE: &str = "telegram.json";
+/// Журнал принятых сообщений о цензуре (JSONL, по одному сообщению в строке).
+pub const REPORT_LOG_FILE: &str = "censor-reports.jsonl";
+/// Репозиторий, куда fallback-доставка создаёт GitHub Issue через `gh`.
+pub const REPORT_REPO: &str = "Yunex-data/Yunex_data03";
