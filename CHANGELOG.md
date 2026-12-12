@@ -37,8 +37,8 @@
   `prefers-reduced-motion`.
 - Источник собственной базы пополнений переведён с
   `Mag1c3R/Yandex-Music-UnCensored-Data` на
-  `Yunex-data/Yandex-Music-UnCensored-Data` (туда же грузить свои треки:
-  `tracks/<ID>` + строка в `data/tracks.json`); кеш каталога сброшен (v3).
+  `Yunex-data/Yunex_data03` (туда же грузить свои треки:
+  `tracks/<ID>` + строка в `data/tracks.json`); кеш каталога сброшен (v4).
 
 ### Уведомления и горячая клавиша
 

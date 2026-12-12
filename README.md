@@ -141,7 +141,7 @@ npm run app:bundle   :: NSIS-установщик (нужен tauri-cli)
 
 Порядок и правила валидации повторяют проект `Yandex-Music-UnCensored`:
 
-- `Yunex-data/Yandex-Music-UnCensored-Data` (своя база дополнений: индекс проекта — 2874 ID кандидатов, из них 287 пересечений legacy∩v2 и 319 synthetic; проверенные треки пополняются в этот репозиторий);
+- `Yunex-data/Yunex_data03` (своя база дополнений: индекс проекта — 2874 ID кандидатов, из них 287 пересечений legacy∩v2 и 319 synthetic; проверенные треки пополняются в этот репозиторий);
 - `Hazzz895/FckCensorData` (резерв);
 - `fcensor-data/FkCensorData` (расширенный резерв).
 
