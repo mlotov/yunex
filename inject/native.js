@@ -138,9 +138,19 @@ export function createNative(options = {}) {
   async function play(list, index) {
     const s = find();
     if (!s) return { ok: false, error: 'Плеер Яндекс Музыки не найден' };
-    const records = (Array.isArray(list) ? list : []).filter((r) => r && id(r.id)).slice(0, 200);
-    if (!records.length) return { ok: false, error: 'Нет треков для воспроизведения' };
-    const at = Math.max(0, Math.min(records.length - 1, Number(index) || 0));
+    const all = (Array.isArray(list) ? list : []).filter((r) => r && id(r.id));
+    if (!all.length) return { ok: false, error: 'Нет треков для воспроизведения' };
+    // В контекст Sonata целиком уходит не весь список (после «Показать ещё»
+    // он может быть на тысячи треков), а окно вокруг выбранного: срез с
+    // начала списка играл бы 200-й трек вместо любого за его пределами.
+    const WINDOW = 200;
+    const requested = Math.max(0, Math.min(all.length - 1, Number(index) || 0));
+    const start = Math.max(
+      0,
+      Math.min(requested - WINDOW / 2, Math.max(0, all.length - WINDOW)),
+    );
+    const records = all.slice(start, start + WINDOW);
+    const at = requested - start;
     try {
       await s.playContext({
         contextData: { type: 'various', from: 'ymu-restored', meta: { id: '' } },
