@@ -356,6 +356,19 @@ export function installUi(Y) {
     ui.mute.setAttribute('aria-pressed', String(muted));
     if (available && s.title) setText(ui.nowName, s.title + (s.artists ? ' · ' + s.artists : ''));
     ui.eq.hidden = !playing;
+    // Переключатель версии: виден для треков, запущенных из панели (есть currentId).
+    const vs = currentId ? versionToggleState() : null;
+    if (ui.versionToggle) {
+      ui.versionToggle.hidden = !vs;
+      if (vs) {
+        setText(ui.versionToggle, vs.restored ? 'Восстановленная версия' : 'Оригинал трека');
+        ui.versionToggle.setAttribute('aria-pressed', String(vs.restored));
+        ui.versionToggle.classList.toggle('restored', vs.restored);
+        ui.versionToggle.title = vs.restored
+          ? 'Сейчас играет восстановленная версия. Нажмите, чтобы вернуть оригинал.'
+          : 'Сейчас играет оригинал. Нажмите, чтобы вернуть восстановленную версию.';
+      }
+    }
   }
 
   async function toggleAudio() {
@@ -459,6 +472,177 @@ export function installUi(Y) {
   }
 
   /* ── результаты ─────────────────────────────────────────── */
+
+  let batchBusy = false;
+
+  /** ID трека из ссылки страницы (…/track/123…, ?trackId=123…). */
+  function idFromAnchor(a) {
+    const href = a?.getAttribute?.('href') || a?.href || '';
+    const m =
+      String(href).match(/\/track\/(\d{1,20})(?:[/?&#]|$)/) ||
+      String(href).match(/[?&](?:trackId|track-id|track_id)=(\d{1,20})/);
+    return m && isId(m[1]) ? m[1] : '';
+  }
+
+  /** Все треки страницы, которые есть в восстановленной базе, без дублей. */
+  function collectPageTrackIds() {
+    const seen = new Set();
+    const out = [];
+    const anchors = document.querySelectorAll(
+      'a[href*="/track/"], a[href*="trackId="], a[href*="track-id="], a[href*="track_id="]',
+    );
+    for (const a of anchors) {
+      const id = idFromAnchor(a);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      let inCatalog = false;
+      try {
+        inCatalog = Y.catalog?.has?.(id) === true;
+      } catch {
+        /* каталог недоступен */
+      }
+      if (inCatalog) out.push(id);
+    }
+    return out;
+  }
+
+  async function addAllPageTracks(button) {
+    if (batchBusy) return;
+    if (!Y.playlist?.addTrack) {
+      showToast('Плейлист доступен только в приложении Yunex', true);
+      return;
+    }
+    const ids = collectPageTrackIds();
+    if (!ids.length) {
+      showToast('На странице нет треков из базы Yunex', true);
+      return;
+    }
+    batchBusy = true;
+    button.disabled = true;
+    const label = button.textContent;
+    let ok = 0;
+    let dup = 0;
+    let fail = 0;
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        if (unmounted) break;
+        button.textContent = 'Добавляем ' + (i + 1) + '/' + ids.length + '…';
+        const id = ids[i];
+        if (Y.playlist.has?.(id) === true) {
+          dup++;
+          continue;
+        }
+        try {
+          const r = await Y.playlist.addTrack({ id });
+          if (r?.ok && r.duplicate) dup++;
+          else if (r?.ok) ok++;
+          else fail++;
+        } catch {
+          fail++;
+        }
+      }
+    } finally {
+      batchBusy = false;
+      button.disabled = false;
+      button.textContent = label;
+    }
+    Y.censor?.refresh?.();
+    updateHead();
+    syncSettings();
+    refreshResultBadges();
+    showToast(
+      'Добавлено: ' + ok + ' · уже в плейлисте: ' + dup + ' · ошибок: ' + fail,
+      fail > 0 && !ok && !dup,
+    );
+  }
+
+  function isSyntheticId(id) {
+    return /^6000000\d{8}$/.test(String(id || ''));
+  }
+
+  /**
+   * Состояние переключателя «версия трека» для текущего трека панели.
+   * synthetic → переход на найденный оригинал; обычный → per-track override плеера.
+   */
+  function versionToggleState() {
+    if (!currentId) return null;
+    let rec = null;
+    try {
+      rec = Y.catalog?.record?.(currentId) || null;
+    } catch {
+      /* каталог недоступен */
+    }
+    if (isSyntheticId(currentId) || rec?.synthetic === true) {
+      let originalId = null;
+      try {
+        originalId = Y.catalog?.originalForSynthetic?.(currentId) || null;
+      } catch {
+        /* каталог недоступен */
+      }
+      if (!originalId) return null;
+      return { mode: 'synthetic', restoredId: currentId, originalId, restored: true };
+    }
+    let hasRestored = !!rec;
+    if (!hasRestored) {
+      try {
+        hasRestored = Y.catalog?.has?.(currentId) === true;
+      } catch {
+        /* каталог недоступен */
+      }
+    }
+    if (!hasRestored) return null;
+    const o = Y.player?.trackOverride?.(currentId);
+    const restored = o == null ? enabled : o === true;
+    return { mode: 'track', restoredId: currentId, originalId: currentId, restored };
+  }
+
+  async function toggleVersion() {
+    const vs = versionToggleState();
+    if (!vs || !isId(currentId)) return;
+    if (vs.mode === 'synthetic') {
+      let orig = null;
+      try {
+        orig = Y.catalog?.record?.(vs.originalId) || null;
+      } catch {
+        /* каталог недоступен */
+      }
+      const record = {
+        id: String(orig?.id || vs.originalId),
+        title: String(orig?.title || ''),
+        artists: String(orig?.artists || ''),
+        durationMs: Number(orig?.durationMs) || 0,
+      };
+      // Оригинал обязан играть именно оригиналом, а не восстановленной версией.
+      Y.player?.setTrackOverride?.(vs.originalId, false);
+      stopAudio();
+      const seq = playSeq;
+      currentId = record.id;
+      selectPlayer(true);
+      ui.nowName.textContent = record.title + (record.artists ? ' · ' + record.artists : '');
+      setPlayStatus('Открываем оригинал в плеере Яндекс Музыки…');
+      const r = await Y.native.play([record], 0);
+      if (seq !== playSeq || unmounted) return;
+      if (!r || !r.ok) {
+        stopAudio('', true);
+        setPlayStatus(r?.error || 'Не удалось запустить оригинал трека.', true);
+        return;
+      }
+      setPlayStatus('Играет оригинал трека');
+      showToast('Оригинал трека');
+      setTimeout(updateControls, 150);
+      return;
+    }
+    const next = !vs.restored;
+    Y.player?.setTrackOverride?.(vs.restoredId, next);
+    try {
+      await Y.native.reload();
+    } catch {
+      /* плеер не готов */
+    }
+    showToast(next ? 'Восстановленная версия' : 'Оригинал трека');
+    setPlayStatus(next ? 'Играет восстановленная версия' : 'Играет оригинал трека');
+    updateControls();
+  }
 
   async function addFromRow(record, button) {
     if (!Y.playlist?.addTrack) {
@@ -1067,6 +1251,10 @@ export function installUi(Y) {
     route.type = 'button';
     route.hidden = true;
 
+    const batchAdd = el('button', 'route batch-add', 'Добавить все треки страницы в Uncensored');
+    batchAdd.type = 'button';
+    batchAdd.title = 'Ссылки на треки со страницы, которые есть в базе Yunex';
+
     const resultsBar = el('div', 'resultsbar');
     const status = el('div', 'status', 'Введи название или артиста');
     const resultCount = el('span', 'result-count');
@@ -1106,10 +1294,13 @@ export function installUi(Y) {
     const nowName = el('p', 'now-name');
     const playStatus = el('p', 'play-status');
     const stop = iconButton('stop', 'stop', 'Остановить');
+    const versionToggle = el('button', 'now-version', 'Восстановленная версия');
+    versionToggle.type = 'button';
+    versionToggle.hidden = true;
     now.hidden = true;
     playStatus.setAttribute('aria-live', 'polite');
     nowInfo.append(nowKicker, nowName);
-    nowHead.append(nowInfo, stop);
+    nowHead.append(nowInfo, versionToggle, stop);
     const playerControls = el('div', 'player-controls');
     const mainPlay = iconButton('main-play', 'play', 'Воспроизвести');
     const timeline = el('div', 'timeline');
@@ -1154,6 +1345,7 @@ export function installUi(Y) {
       toolbar.bar,
       form,
       route,
+      batchAdd,
       resultsBar,
       skeleton,
       list,
@@ -1180,6 +1372,7 @@ export function installUi(Y) {
       input,
       clear,
       route,
+      batchAdd,
       status,
       skeleton,
       list,
@@ -1190,6 +1383,7 @@ export function installUi(Y) {
       emptyBody,
       now,
       nowName,
+      versionToggle,
       playStatus,
       eq,
       playerControls,
@@ -1245,6 +1439,8 @@ export function installUi(Y) {
         search(lastDirectId, { force: true });
       }
     });
+    batchAdd.addEventListener('click', () => addAllPageTracks(batchAdd));
+    versionToggle.addEventListener('click', () => toggleVersion());
     more.addEventListener('click', () => loadMore());
 
     list.addEventListener(

@@ -123,6 +123,8 @@ export function createCatalog(options) {
   const listeners = new Set();
 
   let cache = /** @type {ReturnType<typeof emptyCache>|null} */ (null);
+  /** @type {Map<string, string>|null} synthetic ID → исходный (не synthetic) ID */
+  let syntheticIndex = null;
   let task = null;
   let attempted = 0;
 
@@ -297,6 +299,67 @@ export function createCatalog(options) {
     c.fallback = C.mergeCatalog(c.legacy, c.v2, c.names, new Map());
     c.entries = mergeOwn(c.fallback, c.ownCatalog);
     c.searchItems = C.buildSearchIndex([...c.entries.values()]);
+    syntheticIndex = buildSyntheticIndex(c.entries);
+  }
+
+  /** Нормализация названия/артиста для сопоставления synthetic ↔ оригинал. */
+  function normKeyPart(v) {
+    return String(v || '')
+      .toLowerCase()
+      .replace(/ё/g, 'е')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+      .replace(/\s+/g, ' ');
+  }
+
+  /**
+   * Обратный индекс: synthetic ID → не synthetic ID с теми же
+   * названием и артистом (при нескольких кандидатах — ближайшая длительность).
+   * @param {Map<string, any>} entries
+   */
+  function buildSyntheticIndex(entries) {
+    /** @type {Map<string, any[]>} */
+    const byKey = new Map();
+    for (const record of entries.values()) {
+      if (!record || record.synthetic || !record.title) continue;
+      const key = normKeyPart(record.title) + '|' + normKeyPart(record.artists);
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(record);
+    }
+    /** @type {Map<string, string>} */
+    const out = new Map();
+    for (const record of entries.values()) {
+      if (!record || !record.synthetic || !record.title) continue;
+      const key = normKeyPart(record.title) + '|' + normKeyPart(record.artists);
+      const candidates = byKey.get(key);
+      if (!candidates || !candidates.length) continue;
+      let best = candidates[0];
+      const want = Number(record.durationMs) || 0;
+      if (want > 0 && candidates.length > 1) {
+        let bestDiff = Infinity;
+        for (const c of candidates) {
+          const diff = Math.abs((Number(c.durationMs) || 0) - want);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            best = c;
+          }
+        }
+      }
+      if (best && best.id) out.set(String(record.id), String(best.id));
+    }
+    return out;
+  }
+
+  /**
+   * Исходный трек для synthetic ID из базы, если находится по метаданным.
+   * Синхронно: используется индикаторами и кнопкой версии в панели.
+   * @param {string} syntheticId
+   */
+  function originalForSynthetic(syntheticId) {
+    const key = String(syntheticId || '');
+    if (!cache || !C.synthetic(key)) return null;
+    if (!syntheticIndex) syntheticIndex = buildSyntheticIndex(cache.entries);
+    return syntheticIndex.get(key) || null;
   }
 
   /** Пауза источника: TTL после успеха, растущий backoff после неудач. */
@@ -406,8 +469,13 @@ export function createCatalog(options) {
     return cache;
   }
 
-  async function url(id) {
-    if (!enabled()) return null;
+  /**
+   * @param {string} id
+   * @param {{force?: boolean}} [options] force — per-track override плеера:
+   *   отдать URL восстановленной версии даже при глобально выключенной антицензуре.
+   */
+  async function url(id, options) {
+    if (!enabled() && !options?.force) return null;
     const cat = await ensure();
     const record = cat.entries.get(id);
     if (!record) return null;
@@ -522,6 +590,7 @@ export function createCatalog(options) {
     url,
     has,
     record,
+    originalForSynthetic,
     onChange,
   };
 }

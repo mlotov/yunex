@@ -81,6 +81,7 @@ fn check_now(app: AppHandle, manual: bool) {
             "yunex://update",
             json!({ "available": true, "version": latest, "current": current, "url": config::RELEASES_URL }),
         );
+        crate::notify(&app, &format!("Доступна версия Yunex {latest}"));
     } else if manual {
         let _ = app.emit(
             "yunex://update",

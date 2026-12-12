@@ -11,6 +11,7 @@ import { createFast } from './fast.js';
 import { createPlayer } from './player.js';
 import { createPlaylist } from './playlist.js';
 import { createCensor } from './censor.js';
+import { startHeartbeat } from './heartbeat.js';
 import { installBoot } from './boot.js';
 import { installUi } from './ui/index.js';
 
@@ -40,9 +41,14 @@ import { installUi } from './ui/index.js';
   Y.uiOpen = () => Y.ui.open();
   Y.uiState = () => Y.ui.state();
 
+  // Heartbeat останавливается вместе со штатной выгрузкой, чтобы не
+  // переподключаться уже после неё (запускается ниже, после censor).
+  let stopHeartbeat = () => {};
+
   /** Полная выгрузка: патчи, точки, бейджи и скрипт страницы. */
   Y.unmount = () => {
     try {
+      stopHeartbeat();
       Y.censor?.stop();
       Y.ui?.unmount?.();
       playlist.unmount?.();
@@ -68,6 +74,7 @@ import { installUi } from './ui/index.js';
     onStatus: (text, error) => Y.ui?.toast?.(text, error),
   });
   Y.censor.start();
+  stopHeartbeat = startHeartbeat(Y);
 
   installBoot(Y);
 

@@ -60,6 +60,15 @@ function buildInject() {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+/** Расхождение версий в манифестах ломает релиз молча — проверяем до сборки. */
+function checkVersion() {
+  const result = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'check-version.js')], {
+    stdio: 'inherit',
+    cwd: ROOT,
+  });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+
 const command = process.argv[2] || 'build';
 const extra = process.argv.slice(3);
 
@@ -78,11 +87,13 @@ switch (command) {
     run(cargoExecutable(), ['check', ...extra]);
     break;
   case 'bundle':
+    checkVersion();
     buildInject();
     run(cargoExecutable(), ['tauri', 'build', ...extra]);
     break;
   case 'build':
   default:
+    checkVersion();
     buildInject();
     run(cargoExecutable(), ['build', '--release', ...extra]);
     break;

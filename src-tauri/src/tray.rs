@@ -18,6 +18,7 @@ pub struct TrayItems {
     pub start_with_app: CheckMenuItem<Wry>,
     pub auto_start: CheckMenuItem<Wry>,
     pub check_updates: CheckMenuItem<Wry>,
+    pub notifications: CheckMenuItem<Wry>,
     /// Обычная иконка и иконка с жёлтой точкой «клиент подключён».
     pub icon_idle: Image<'static>,
     pub icon_active: Image<'static>,
@@ -67,6 +68,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let notifications = CheckMenuItem::with_id(
+        app,
+        "notifications",
+        "Системные уведомления",
+        true,
+        true,
+        None::<&str>,
+    )?;
     let check_now =
         MenuItem::with_id(app, "check_now", "Проверить обновления…", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -88,6 +97,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &start_with_app,
             &auto_start,
             &check_updates,
+            &notifications,
             &check_now,
             &sep2,
             &restart,
@@ -121,6 +131,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         let _ = start_with_app.set_checked(settings.start_client_with_app);
         let _ = auto_start.set_checked(settings.auto_start);
         let _ = check_updates.set_checked(settings.check_updates);
+        let _ = notifications.set_checked(settings.notifications);
     }
 
     TrayIconBuilder::with_id("main")
@@ -147,6 +158,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         start_with_app,
         auto_start,
         check_updates,
+        notifications,
         icon_idle,
         icon_active,
     });
@@ -215,6 +227,9 @@ fn on_menu(app: &AppHandle, id: &str) {
                     value: next,
                 },
             );
+        }
+        "notifications" => {
+            toggle_app(app, "notifications", |s| s.notifications, |i| &i.notifications);
         }
         "status" => show_status(app),
         "diagnostics" => copy_diagnostics(app),
@@ -325,6 +340,9 @@ fn copy_diagnostics(app: &AppHandle) {
             )
         })
         .unwrap_or_else(|| "Yunex".to_string());
+    // Диагностика уходит в буфер обмена (её часто вставляют в чаты):
+    // не светим имя пользователя в полных путях.
+    let status = redact_paths(&status);
     let copied = copy_to_clipboard(&status);
     crate::ylog!(
         "diagnostics{}:\n{}",
@@ -332,6 +350,26 @@ fn copy_diagnostics(app: &AppHandle) {
         status
     );
     show_status(app);
+}
+
+/// Заменить конкретные пути профиля пользователя на плейсхолдеры переменных
+/// окружения (`%USERPROFILE%` и т.д.) — для текста, уходящего наружу.
+pub fn redact_paths(text: &str) -> String {
+    let mut out = text.to_string();
+    for var in ["USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+        if let Ok(value) = std::env::var(var) {
+            if value.is_empty() {
+                continue;
+            }
+            let placeholder = format!("%{var}%");
+            out = out.replace(&value, &placeholder);
+            let slashed = value.replace('\\', "/");
+            if slashed != value {
+                out = out.replace(&slashed, &placeholder);
+            }
+        }
+    }
+    out
 }
 
 /// Копирование текста через `clip.exe`: без лишних зависимостей.

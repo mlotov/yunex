@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod cdp;
 pub mod client;
 pub mod config;
+pub mod heartbeat;
 pub mod injector;
 pub mod log;
 pub mod manager;
@@ -16,11 +17,12 @@ pub mod single_instance;
 pub mod tray;
 pub mod updates;
 
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{Manager, State};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use manager::{Command, Status};
 use settings::{AppSettings, SettingsStore};
@@ -29,6 +31,36 @@ pub struct AppState {
     pub tx: std::sync::mpsc::Sender<Command>,
     pub status: Arc<Mutex<Status>>,
     pub settings: Arc<Mutex<SettingsStore>>,
+    /// Текущая зарегистрированная горячая клавиша (меняется из окна статуса).
+    pub hotkey: Arc<Mutex<Shortcut>>,
+}
+
+/// Системное уведомление, если настройка `notifications` включена.
+pub fn notify(app: &tauri::AppHandle, body: &str) {
+    let enabled = app
+        .try_state::<AppState>()
+        .map(|state| {
+            state
+                .settings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get("notifications")
+                .unwrap_or(true)
+        })
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app
+            .notification()
+            .builder()
+            .title("Yunex")
+            .body(body)
+            .show();
+    }
 }
 
 #[derive(Serialize)]
@@ -102,6 +134,92 @@ fn hide_status_window(app: tauri::AppHandle) {
     }
 }
 
+/// Разобрать строку-акселератор (`Ctrl+Shift+Y`); не вышло — клавиша по умолчанию.
+fn parse_hotkey(value: &str) -> Shortcut {
+    Shortcut::from_str(value.trim()).unwrap_or_else(|_| {
+        Shortcut::new(
+            Some(
+                tauri_plugin_global_shortcut::Modifiers::CONTROL
+                    | tauri_plugin_global_shortcut::Modifiers::SHIFT,
+            ),
+            tauri_plugin_global_shortcut::Code::KeyY,
+        )
+    })
+}
+
+#[tauri::command]
+fn set_hotkey(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    accelerator: String,
+) -> Result<String, String> {
+    let accelerator = accelerator.trim().to_string();
+    let new_shortcut = Shortcut::from_str(&accelerator)
+        .map_err(|e| format!("Неверная комбинация клавиш: {e}"))?;
+    if new_shortcut.mods.is_empty() {
+        return Err("Нужен модификатор: Ctrl, Alt, Shift или Win".to_string());
+    }
+    let old = state
+        .hotkey
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if old != new_shortcut {
+        app.global_shortcut()
+            .unregister(old.clone())
+            .map_err(|e| format!("Не удалось снять старую комбинацию: {e}"))?;
+        if let Err(e) = app.global_shortcut().register(new_shortcut.clone()) {
+            // Вернуть прежнюю комбинацию, чтобы не остаться без клавиши.
+            let _ = app.global_shortcut().register(old);
+            return Err(format!("Не удалось зарегистрировать комбинацию: {e}"));
+        }
+        *state
+            .hotkey
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = new_shortcut;
+        crate::ylog!("hotkey changed: {}", accelerator);
+    }
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .set_hotkey(&accelerator);
+    Ok(accelerator)
+}
+
+/// Хвост журнала для окна статуса (последние ~48 КБ, пути отредактированы).
+#[tauri::command]
+fn get_log_tail() -> Result<String, String> {
+    let path = settings::data_dir().join(config::LOG_FILE);
+    let raw = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let start = raw.len().saturating_sub(48 * 1024);
+    let mut text = String::from_utf8_lossy(&raw[start..]).into_owned();
+    if start > 0 {
+        if let Some(index) = text.find('\n') {
+            text.drain(..=index);
+        }
+    }
+    Ok(tray::redact_paths(&text))
+}
+
+#[tauri::command]
+fn open_logs_folder() {
+    let dir = settings::data_dir();
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &dir;
+    }
+}
+
+#[tauri::command]
+fn open_download_page() {
+    updates::open_url("https://music.yandex.ru/");
+}
+
 pub fn run() {
     // Единственный экземпляр: если Yunex уже запущен, этот процесс только
     // будит первый (панель в клиенте откроет он) и сразу завершается —
@@ -114,23 +232,30 @@ pub fn run() {
     };
     let activate_event = _instance.event_handle();
 
-    // Глобальная горячая клавиша панели: Ctrl+Shift+Y, как в Electron-версии.
-    let shortcut = tauri_plugin_global_shortcut::Shortcut::new(
-        Some(
-            tauri_plugin_global_shortcut::Modifiers::CONTROL
-                | tauri_plugin_global_shortcut::Modifiers::SHIFT,
-        ),
-        tauri_plugin_global_shortcut::Code::KeyY,
-    );
-    let hotkey = shortcut.clone();
+    // Глобальная горячая клавиша панели: настраивается в окне статуса,
+    // по умолчанию Ctrl+Shift+Y, как в Electron-версии. Начальное значение
+    // читаем из settings.json до Builder (setup загрузит хранилище ещё раз).
+    let initial_hotkey =
+        SettingsStore::load(settings::data_dir().join("settings.json")).hotkey();
+    let shortcut = parse_hotkey(&initial_hotkey);
+    let current_hotkey = Arc::new(Mutex::new(shortcut.clone()));
+    let hotkey_state = current_hotkey.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
-                    if shortcut == &hotkey
-                        && event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed
-                    {
+                    if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
+                    }
+                    let is_current = {
+                        let current = hotkey_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        shortcut == &*current
+                    };
+                    if is_current {
                         if let Some(state) = app.try_state::<AppState>() {
                             let _ = state.tx.send(Command::OpenPanel);
                         }
@@ -162,7 +287,8 @@ pub fn run() {
             }));
 
             let handle = app.handle().clone();
-            let tx = manager::spawn(handle.clone(), settings.clone(), status.clone());
+            let hb_port = heartbeat::start();
+            let tx = manager::spawn(handle.clone(), settings.clone(), status.clone(), hb_port);
             // Следующие запуски будят этот экземпляр через событие:
             // watcher превращает сигнал в открытие панели/окна статуса.
             single_instance::spawn_watcher(activate_event, handle.clone(), tx.clone());
@@ -170,12 +296,13 @@ pub fn run() {
                 tx,
                 status,
                 settings,
+                hotkey: current_hotkey,
             });
 
             tray::create(&handle)?;
 
             match app.global_shortcut().register(shortcut.clone()) {
-                Ok(()) => crate::ylog!("hotkey registered: Ctrl+Shift+Y"),
+                Ok(()) => crate::ylog!("hotkey registered: {}", initial_hotkey),
                 Err(e) => crate::ylog!("hotkey registration failed: {}", e),
             }
 
@@ -195,7 +322,11 @@ pub fn run() {
             set_page_setting,
             check_updates,
             show_status_window,
-            hide_status_window
+            hide_status_window,
+            set_hotkey,
+            get_log_tail,
+            open_logs_folder,
+            open_download_page
         ])
         .on_window_event(|window, event| {
             // Закрытие окна статуса прячет его в трей, а не завершает приложение.

@@ -82,24 +82,30 @@ pub fn spawn(
     app: AppHandle,
     settings: Arc<Mutex<SettingsStore>>,
     status: Arc<Mutex<Status>>,
+    hb_port: u16,
 ) -> Sender<Command> {
     let (tx, rx) = std::sync::mpsc::channel::<Command>();
     std::thread::spawn(move || {
-        let mut manager = Manager::new(app, settings, status);
+        let mut manager = Manager::new(app, settings, status, hb_port);
         manager.run(rx);
     });
     tx
 }
 
 impl Manager {
-    fn new(app: AppHandle, settings: Arc<Mutex<SettingsStore>>, status: Arc<Mutex<Status>>) -> Self {
+    fn new(
+        app: AppHandle,
+        settings: Arc<Mutex<SettingsStore>>,
+        status: Arc<Mutex<Status>>,
+        hb_port: u16,
+    ) -> Self {
         let bundle = crate::bundle::build();
         let status_state = lock(&status).state.clone();
         Self {
             app,
             settings,
             status,
-            injector: Injector::new(bundle),
+            injector: Injector::new(bundle, hb_port),
             data_dir: crate::settings::data_dir(),
             exe: None,
             port: 0,
@@ -136,7 +142,19 @@ impl Manager {
         // неудача ожидания страницы перезапускала бы клиент каждые 5 секунд.
         self.auto_started = true;
         if lock(&self.settings).get("checkUpdates").unwrap_or(true) {
-            self.check_updates(false);
+            // Автоматическая проверка — не чаще раза в сутки: метка времени
+            // переживает перезапуски в settings.json, иначе каждый старт
+            // Yunex дёргал GitHub API (у него лимит на IP).
+            let now = client::now_ms();
+            let last = lock(&self.settings).last_update_check_ms();
+            if last == 0
+                || now.saturating_sub(last) >= crate::settings::UPDATE_CHECK_INTERVAL_MS
+            {
+                lock(&self.settings).set_last_update_check_ms(now);
+                self.check_updates(false);
+            } else {
+                crate::ylog!("update check skipped (checked {} ms ago)", now - last);
+            }
         }
         loop {
             // Без подключения просыпаемся чаще: так новый клиент, который
@@ -211,8 +229,19 @@ impl Manager {
         if self.state == next {
             return;
         }
+        let prev = self.state.clone();
         crate::ylog!("state {} → {}", self.state, next);
         self.state = next.to_string();
+        match next {
+            // «Системное уведомление после подключения» — как обещает настройка.
+            "injected" => {
+                crate::notify(&self.app, "Яндекс Музыка подключена, антицензура работает")
+            }
+            "closed" if prev == "injected" || prev == "attached" => {
+                crate::notify(&self.app, "Яндекс Музыка закрыта, Yunex отключён")
+            }
+            _ => {}
+        }
         self.notify_status();
     }
 
@@ -649,6 +678,7 @@ fn sync_tray_checks(app: &AppHandle, status: &Status) {
             let _ = items.start_with_app.set_checked(settings.start_client_with_app);
             let _ = items.auto_start.set_checked(settings.auto_start);
             let _ = items.check_updates.set_checked(settings.check_updates);
+            let _ = items.notifications.set_checked(settings.notifications);
         }
         if let Some(tray) = app.tray_by_id("main") {
             let icon = if status.connected && status.enabled {

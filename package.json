@@ -16,6 +16,8 @@
   "scripts": {
     "build:inject": "node tools/build-inject.js",
     "check": "node tools/check.js",
+    "check:version": "node tools/check-version.js",
+    "smoke": "node tools/smoke.js",
     "test": "node --test",
     "lint": "eslint .",
     "format": "prettier --write .",

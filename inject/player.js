@@ -20,6 +20,8 @@ export function createPlayer(options) {
 
   let catalog = new Set();
   let enabled = false;
+  /** Per-track переопределения: id → true (всегда восстановленная) / false (всегда оригинал). */
+  const overrides = new Map();
   let req = null;
   let scans = 0;
   let hooked = 0;
@@ -38,12 +40,46 @@ export function createPlayer(options) {
         ? ids.filter((x) => typeof x === 'string' && /^\d{1,20}$/.test(x)).slice(0, 30000)
         : [],
     );
+    // Per-track «всегда восстановленная» обязана пережить перестановку каталога,
+    // даже если глобальная антицензура сейчас выключена.
+    for (const [id, active] of overrides) if (active) catalog.add(id);
+  }
+
+  /**
+   * Действующее состояние антицензуры для трека: явный override важнее глобального.
+   * @param {string} key
+   */
+  function effectiveEnabled(key) {
+    const o = overrides.get(String(key));
+    return o === undefined ? enabled : o;
+  }
+
+  /** @param {string} key Возвращает true/false, либо null без явного override. */
+  function trackOverride(key) {
+    const k = trackId(key) || String(key || '');
+    return overrides.has(k) ? overrides.get(k) : null;
+  }
+
+  /**
+   * @param {string} key
+   * @param {boolean|null} on true — всегда восстановленная версия, false — оригинал,
+   *   null — снять override (действует глобальное состояние).
+   */
+  function setTrackOverride(key, on) {
+    const k = trackId(key) || String(key || '').trim();
+    if (!/^\d{1,20}$/.test(k)) return null;
+    if (on == null) overrides.delete(k);
+    else {
+      overrides.set(k, on === true);
+      if (on === true) catalog.add(k);
+    }
+    return trackOverride(k);
   }
 
   function replacement(key) {
-    if (!enabled || !catalog.has(key)) return Promise.resolve(null);
+    if (!catalog.has(key) || !effectiveEnabled(key)) return Promise.resolve(null);
     if (!catalogApi?.url) return Promise.resolve(null);
-    return Promise.resolve(catalogApi.url(key))
+    return Promise.resolve(catalogApi.url(key, { force: !enabled }))
       .then((url) => (url && fast ? fast.resolve(url) : url))
       .catch(() => null);
   }
@@ -107,7 +143,8 @@ export function createPlayer(options) {
         const request = args[0] || {};
         const ids = Array.isArray(request.trackIds) ? request.trackIds.map((x) => trackId(x)) : [];
         if (ids.length === 1) lastKey = ids[0];
-        if (!enabled || !ids.some(nativeId)) return Reflect.apply(originalBatch, this, args);
+        if (!ids.some((k) => nativeId(k) && effectiveEnabled(k)))
+          return Reflect.apply(originalBatch, this, args);
         let result;
         try {
           result = await Reflect.apply(originalBatch, this, args);
@@ -246,7 +283,7 @@ export function createPlayer(options) {
 
   function tick() {
     try {
-      if (enabled) findRuntime();
+      if (enabled || overrides.size) findRuntime();
     } catch {
       /* runtime сменился */
     }
@@ -257,10 +294,13 @@ export function createPlayer(options) {
 
   const api = {
     setCatalog: applyCatalog,
+    trackOverride,
+    setTrackOverride,
     pauseNative,
     status: () => ({
       enabled,
       count: catalog.size,
+      overrides: overrides.size,
       hooked,
       trackId: lastKey,
       media: !!lastMedia,

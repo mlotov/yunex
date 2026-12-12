@@ -20,6 +20,11 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      # Версии в манифестах обязаны совпадать с тегом релиза.
+      - name: Сверка версий с тегом
+        run: node tools/check-version.js ${{ github.ref_name }}
+
       - run: npm run build:inject
       - run: npm test
 
@@ -29,22 +34,45 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Сборка Tauri
-        working-directory: src-tauri
-        run: cargo build --release
+      - name: Установка Tauri CLI
+        run: cargo install tauri-cli --version "^2.0" --locked
 
-      - name: Портативная сборка и контроль размера
+      - name: Сборка Tauri (NSIS)
+        working-directory: src-tauri
+        run: cargo tauri build --bundles nsis
+
+      - name: Артефакты и контроль размера
         shell: pwsh
         run: |
           $exe = "src-tauri/target/release/yunex.exe"
           $mb = (Get-Item $exe).Length / 1MB
           "{0:N2} МБ" -f $mb
           if ($mb -gt 12) { throw "Размер $([math]::Round($mb,2)) МБ превышает лимит 12 МБ" }
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS-установщик не найден в src-tauri/target/release/bundle/nsis" }
           New-Item -ItemType Directory -Force dist | Out-Null
           $zip = "dist/Yunex-${{ github.ref_name }}-win64.zip"
           Compress-Archive -Path $exe -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  $(Split-Path $zip -Leaf)" | Set-Content dist/SHA256SUMS.txt
+          $lines = @()
+          foreach ($file in @((Resolve-Path $zip).Path, $setup.FullName)) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $(Split-Path $file -Leaf)"
+          }
+          $lines | Set-Content dist/SHA256SUMS.txt -Encoding utf8
+
+      # Текст релиза берём из CHANGELOG, а не генерируем из коммитов:
+      # иначе опубликованное описание расходится с рукописной историей.
+      - name: Описание релиза из CHANGELOG
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $text = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $start = $text.IndexOf("## [$version]")
+          if ($start -lt 0) { throw "В CHANGELOG.md нет раздела [$version]" }
+          $rest = $text.Substring($start)
+          $end = $rest.IndexOf("`n## [", 1)
+          $body = if ($end -ge 0) { $rest.Substring(0, $end) } else { $rest }
+          $body.Trim() | Set-Content dist/release-notes.md -Encoding utf8
 
       - name: Публикация
         uses: softprops/action-gh-release@v2
@@ -52,4 +80,5 @@ jobs:
           files: |
             dist/Yunex-*-win64.zip
             dist/SHA256SUMS.txt
-          generate_release_notes: true
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+          body_path: dist/release-notes.md

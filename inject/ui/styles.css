@@ -949,6 +949,32 @@ form.search {
   min-width: 0;
   flex: 1;
 }
+.now-version {
+  flex: none;
+  border: 1px solid var(--ym-border);
+  border-radius: 999px;
+  background: var(--ym-bg-elev);
+  color: var(--ym-text-sec);
+  padding: 4px 9px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.now-version:hover {
+  background: var(--ym-bg-hover);
+  color: var(--ym-text);
+}
+.now-version.restored {
+  border-color: rgba(255, 204, 0, 0.45);
+  color: var(--ym-accent);
+  background: rgba(255, 204, 0, 0.1);
+}
+.batch-add:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
 .now-kicker {
   display: flex;
   align-items: center;

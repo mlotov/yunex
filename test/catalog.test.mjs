@@ -111,10 +111,11 @@ function harness(options = {}) {
   const calls = [];
   const failing = new Set(options.failing || []);
   const storage = options.storage || memoryStorage();
+  const bodies = { ...BODIES, ...(options.bodies || {}) };
   const fetchImpl = async (url) => {
     calls.push(url);
     if (failing.has(url)) throw new Error('offline');
-    const body = BODIES[url];
+    const body = bodies[url];
     if (body === undefined) throw new Error('unexpected url ' + url);
     return response(body, url);
   };
@@ -241,8 +242,61 @@ test('search поддерживает offset/limit для кнопки «Пок�
   assert.equal(first.results.length, 2);
 
   const second = await h.catalog.search('а', { offset: 2, limit: 2 });
+  assert.equal(second.total, 3);
   assert.equal(second.offset, 2);
   assert.equal(second.results.length, 1);
   const ids = new Set([...first.results, ...second.results].map((r) => String(r.id)));
   assert.equal(ids.size, 3);
+});
+
+test('originalForSynthetic находит исходный трек по названию и артисту', async () => {
+  const syntheticId = '600000011122233';
+  const h = harness({
+    bodies: {
+      [OWN + 'index.json']: JSON.stringify({
+        project: 'Yandex-Music-UnCensored-Data',
+        schemaVersion: 1,
+        version: '1.0.0',
+        counts: { unique: 1, overlap: 1, local_synthetic: 1, yandex_candidates: 0, unverified: 1 },
+        sources: [
+          { key: 'legacy', repository: 'https://github.com/Hazzz895/FckCensorData', count: 1 },
+          { key: 'v2', repository: 'https://github.com/fcensor-data/FkCensorData', count: 1 },
+        ],
+        tracks: [
+          {
+            id: syntheticId,
+            kind: 'local_synthetic',
+            status: 'pending_review',
+            sources: ['legacy', 'v2'],
+          },
+        ],
+      }),
+      [OWN + 'catalog.json']: JSON.stringify({
+        schemaVersion: 1,
+        version: '1.0.0',
+        count: 1,
+        tracks: [
+          {
+            id: syntheticId,
+            title: 'Трек 111',
+            artists: 'Артист 111',
+            durationMs: 100000,
+            status: 'verified',
+            url: OWN + 'tracks/' + syntheticId,
+            provenance: {
+              basis: 'artist_permission',
+              evidenceUrl: 'https://example.com/e',
+              verifiedAt: '2024-01-01',
+            },
+          },
+        ],
+      }),
+    },
+  });
+  await h.catalog.load();
+  // legacy-запись 111 носит те же название и артиста (из README).
+  assert.equal(h.catalog.originalForSynthetic(syntheticId), '111');
+  assert.equal(h.catalog.originalForSynthetic('111'), null);
+  assert.equal(h.catalog.originalForSynthetic('600000099988877'), null);
+  assert.equal(h.catalog.originalForSynthetic(''), null);
 });

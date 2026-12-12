@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 
+/// Горячая клавиша панели по умолчанию (строка-акселератор global-hotkey).
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Y";
+/// Как часто автоматическая проверка обновлений ходит на GitHub (сутки, мс).
+pub const UPDATE_CHECK_INTERVAL_MS: u64 = 86_400_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -22,6 +27,10 @@ pub struct AppSettings {
     pub auto_start: bool,
     /// Проверять новые релизы на GitHub (не чаще раза в сутки).
     pub check_updates: bool,
+    /// Строка-акселератор горячей клавиши панели, например `Ctrl+Shift+Y`.
+    pub hotkey: String,
+    /// Когда в последний раз проверялись обновления автоматически (мс, Unix).
+    pub last_update_check_ms: u64,
 }
 
 impl Default for AppSettings {
@@ -31,6 +40,8 @@ impl Default for AppSettings {
             notifications: true,
             auto_start: false,
             check_updates: true,
+            hotkey: DEFAULT_HOTKEY.to_string(),
+            last_update_check_ms: 0,
         }
     }
 }
@@ -71,6 +82,28 @@ impl SettingsStore {
             "checkUpdates" => self.values.check_updates = value,
             _ => return,
         }
+        self.save();
+    }
+
+    pub fn hotkey(&self) -> String {
+        if self.values.hotkey.trim().is_empty() {
+            DEFAULT_HOTKEY.to_string()
+        } else {
+            self.values.hotkey.clone()
+        }
+    }
+
+    pub fn set_hotkey(&mut self, value: &str) {
+        self.values.hotkey = value.trim().to_string();
+        self.save();
+    }
+
+    pub fn last_update_check_ms(&self) -> u64 {
+        self.values.last_update_check_ms
+    }
+
+    pub fn set_last_update_check_ms(&mut self, value: u64) {
+        self.values.last_update_check_ms = value;
         self.save();
     }
 

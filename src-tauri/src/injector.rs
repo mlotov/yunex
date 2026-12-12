@@ -4,8 +4,9 @@
 // кода приложения на каждой навигации). Watchdog дополнительно проверяет
 // состояние и повторяет внедрение, если страница перезагрузилась.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -18,20 +19,33 @@ pub struct Injector {
     bundle: Bundle,
     cdp: Option<Cdp>,
     script_id: Option<String>,
+    /// Порт heartbeat-сервера: передаётся бандлу префиксом перед кодом.
+    hb_port: u16,
     last_reload: Instant,
     page_url: String,
     check_requested: Arc<AtomicBool>,
 }
 
 impl Injector {
-    pub fn new(bundle: Bundle) -> Self {
+    pub fn new(bundle: Bundle, hb_port: u16) -> Self {
         Self {
             bundle,
             cdp: None,
             script_id: None,
+            hb_port,
             last_reload: Instant::now() - Duration::from_secs(60),
             page_url: String::new(),
             check_requested: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Код бандла с префиксом порта heartbeat: страница читает его до
+    /// установки и дальше пингует сервер (см. inject/heartbeat.js).
+    fn with_hb_port(&self, code: &str) -> String {
+        if self.hb_port > 0 {
+            format!("window.__YUNEX_HB_PORT__={};\n{}", self.hb_port, code)
+        } else {
+            code.to_string()
         }
     }
 
@@ -53,8 +67,11 @@ impl Injector {
         }
         let mut cdp = Cdp::open(ws_url)?;
         let flag = self.check_requested.clone();
+        let dedup = Arc::new(Mutex::new(ConsoleDedup {
+            entries: HashMap::new(),
+        }));
         cdp.set_handler(Box::new(move |method: &str, params: &Value| {
-            handle_event(method, params, &flag);
+            handle_event(method, params, &flag, &dedup);
         }));
         self.cdp = Some(cdp);
         self.page_url = page_url.to_string();
@@ -90,7 +107,7 @@ impl Injector {
                 json!({ "identifier": id }),
             );
         }
-        let source = self.bundle.code.clone();
+        let source = self.with_hb_port(&self.bundle.code);
         let result = self.send(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": source, "runImmediately": true }),
@@ -107,7 +124,7 @@ impl Injector {
                 // Старые сборки Chromium не знают runImmediately.
                 let value = self.send(
                     "Page.addScriptToEvaluateOnNewDocument",
-                    json!({ "source": self.bundle.code }),
+                    json!({ "source": source }),
                 )?;
                 self.script_id = value
                     .get("identifier")
@@ -162,7 +179,7 @@ impl Injector {
             let _ = self.send("Page.reload", json!({ "ignoreCache": false }));
             return Ok(false);
         }
-        let code = self.bundle.code.clone();
+        let code = self.with_hb_port(&self.bundle.code);
         self.evaluate(&code, false)?;
         crate::ylog!("injected ({})", reason);
         Ok(true)
@@ -246,7 +263,53 @@ fn describe_arg(arg: &Value) -> String {
         .to_string()
 }
 
-fn handle_event(method: &str, params: &Value, check_requested: &AtomicBool) {
+/// Подавляет повторяющиеся сообщения страницы: одинаковый текст за окно
+/// пишется один раз, остальные считаются и сбрасываются одной сводкой.
+/// Страница Яндекс Музыки на каждую навигацию шумит служебными ошибками
+/// вида `No dataRenderingStartTime...` — без этого лог ими забит.
+struct ConsoleDedup {
+    entries: HashMap<String, (Instant, u32)>,
+}
+
+fn log_page_console(kind: &str, short: &str, dedup: &Mutex<ConsoleDedup>) {
+    const WINDOW: Duration = Duration::from_secs(60);
+    let now = Instant::now();
+    let key = format!("{kind}|{short}");
+    let suppressed: Option<u32> = {
+        let mut guard = dedup.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.entries.contains_key(&key) {
+            let (since, count) = guard.entries.get_mut(&key).expect("checked above");
+            if now.duration_since(*since) < WINDOW {
+                *count += 1;
+                return;
+            }
+            let extra = *count;
+            *since = now;
+            *count = 1;
+            Some(extra)
+        } else {
+            guard.entries.insert(key, (now, 1));
+            // Грубая защита от роста карты в долгой сессии.
+            if guard.entries.len() > 128 {
+                guard.entries.clear();
+            }
+            None
+        }
+    };
+    if let Some(extra) = suppressed {
+        if extra > 1 {
+            crate::ylog!("[page:{kind}] ещё {} повторов: {}", extra - 1, short);
+        }
+    }
+    crate::ylog!("[page:{kind}] {}", short);
+}
+
+fn handle_event(
+    method: &str,
+    params: &Value,
+    check_requested: &AtomicBool,
+    dedup: &Mutex<ConsoleDedup>,
+) {
     match method {
         "Runtime.consoleAPICalled" => {
             let kind = params.get("type").and_then(|v| v.as_str()).unwrap_or("log");
@@ -265,7 +328,7 @@ fn handle_event(method: &str, params: &Value, check_requested: &AtomicBool) {
                 return;
             }
             let short: String = text.chars().take(2000).collect();
-            crate::ylog!("[page:{}] {}", kind, short);
+            log_page_console(kind, &short, dedup);
         }
         "Runtime.exceptionThrown" => {
             let text = params
@@ -278,7 +341,7 @@ fn handle_event(method: &str, params: &Value, check_requested: &AtomicBool) {
                 })
                 .unwrap_or("unknown exception");
             let short: String = text.split('\n').take(6).collect::<Vec<_>>().join(" | ").chars().take(800).collect();
-            crate::ylog!("[page:exception] {}", short);
+            log_page_console("exception", &short, dedup);
         }
         "Runtime.bindingCalled" => {
             if params.get("name").and_then(|v| v.as_str()) == Some("__yunexCheckUpdates") {

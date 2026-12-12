@@ -268,6 +268,47 @@
         border-color: rgba(255, 107, 107, 0.4);
         color: #ffd7d7;
       }
+      .hotkey-input {
+        flex: none;
+        border: 1px solid var(--ym-border);
+        background: var(--ym-bg-elev);
+        color: var(--ym-text);
+        border-radius: 8px;
+        padding: 6px 10px;
+        font: inherit;
+        font-size: 11.5px;
+        font-weight: 600;
+        min-width: 132px;
+        text-align: center;
+        cursor: pointer;
+      }
+      .hotkey-input:hover {
+        background: var(--ym-bg-hover);
+      }
+      .hotkey-input:focus {
+        outline: 2px solid rgba(255, 204, 0, 0.55);
+        outline-offset: 1px;
+      }
+      .log-view {
+        margin: 0 0 14px;
+        padding: 10px 12px;
+        background: #0a0a0a;
+        border: 1px solid var(--ym-border);
+        border-radius: 10px;
+        font:
+          10px/1.5 ui-monospace,
+          Consolas,
+          monospace;
+        color: var(--ym-text-sec);
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 220px;
+        overflow: auto;
+        user-select: text;
+      }
+      .log-view[hidden] {
+        display: none;
+      }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
@@ -302,6 +343,11 @@
         <div class="line"><span>Версия клиента</span><b id="s-client-version">—</b></div>
         <div class="line"><span>База</span><b id="s-catalog">—</b></div>
         <div class="line"><span>Yunex Uncensored</span><b id="s-playlist">не создан</b></div>
+        <div id="client-missing" hidden>
+          <div class="btn-row" style="margin: 8px 0 4px">
+            <button class="btn primary" id="download-client">Скачать Яндекс Музыку</button>
+          </div>
+        </div>
       </section>
 
       <section class="section">
@@ -327,6 +373,22 @@
           </div>
           <button class="sw" id="opt-check-updates" role="switch" aria-checked="true"></button>
         </div>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Системные уведомления</strong>
+            <span class="set-hint">После подключения клиента и о новой версии</span>
+          </div>
+          <button class="sw" id="opt-notifications" role="switch" aria-checked="true"></button>
+        </div>
+        <div class="set-row">
+          <div class="set-text">
+            <strong>Горячая клавиша панели</strong>
+            <span class="set-hint">Нажмите сочетание клавиш; Esc — отмена</span>
+          </div>
+          <button class="hotkey-input" id="opt-hotkey" title="Нажмите и введите комбинацию">
+            Ctrl+Shift+Y
+          </button>
+        </div>
       </section>
 
       <section class="section">
@@ -335,6 +397,11 @@
           <button class="btn" id="restart">Перезапустить клиент</button>
           <button class="btn" id="check-now">Проверить обновления</button>
         </div>
+        <div class="btn-row">
+          <button class="btn" id="toggle-log">Журнал</button>
+          <button class="btn" id="open-logs">Папка с логами</button>
+        </div>
+        <pre class="log-view" id="log-view" hidden></pre>
         <div class="line"><span>Версия Yunex</span><b id="s-version">—</b></div>
       </section>
     </main>
@@ -380,6 +447,11 @@
         setSwitch('opt-start-client', settings.startClientWithApp);
         setSwitch('opt-auto-start', settings.autoStart);
         setSwitch('opt-check-updates', settings.checkUpdates);
+        setSwitch('opt-notifications', settings.notifications);
+        if (!capturingHotkey) {
+          $('opt-hotkey').textContent = settings.hotkey || 'Ctrl+Shift+Y';
+        }
+        $('client-missing').hidden = !!status.exe;
       }
 
       function setSwitch(id, value) {
@@ -389,6 +461,7 @@
       async function load() {
         try {
           render(await invoke('get_status'));
+          if (!$('log-view').hidden) refreshLog();
         } catch (e) {
           toast('Не удалось получить состояние: ' + e, true);
         }
@@ -427,6 +500,100 @@
       $('opt-check-updates').addEventListener('click', () =>
         toggle('opt-check-updates', 'checkUpdates'),
       );
+      $('opt-notifications').addEventListener('click', () =>
+        toggle('opt-notifications', 'notifications'),
+      );
+      $('download-client').addEventListener('click', () => invoke('open_download_page'));
+      $('open-logs').addEventListener('click', () => invoke('open_logs_folder'));
+      $('toggle-log').addEventListener('click', () => {
+        const view = $('log-view');
+        view.hidden = !view.hidden;
+        if (!view.hidden) refreshLog();
+      });
+
+      function refreshLog() {
+        invoke('get_log_tail')
+          .then((text) => {
+            const view = $('log-view');
+            view.textContent = text || 'Журнал пуст';
+            view.scrollTop = view.scrollHeight;
+          })
+          .catch((e) => toast('Не удалось прочитать журнал: ' + e, true));
+      }
+
+      // Горячая клавиша: клик включает захват следующего сочетания.
+      let capturingHotkey = false;
+      const hotkeyBtn = $('opt-hotkey');
+
+      function hotkeyKeyName(code) {
+        if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+        if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+        if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+        const map = {
+          Space: 'Space',
+          Minus: '-',
+          Equal: '=',
+          BracketLeft: '[',
+          BracketRight: ']',
+          Semicolon: ';',
+          Quote: "'",
+          Comma: ',',
+          Period: '.',
+          Slash: '/',
+          Backslash: '\\',
+        };
+        return map[code] || '';
+      }
+
+      hotkeyBtn.addEventListener('click', () => {
+        capturingHotkey = true;
+        hotkeyBtn.textContent = '…';
+        hotkeyBtn.focus();
+      });
+      hotkeyBtn.addEventListener('keydown', (e) => {
+        if (!capturingHotkey) return;
+        e.preventDefault();
+        if (e.key === 'Escape') {
+          capturingHotkey = false;
+          hotkeyBtn.blur();
+          load();
+          return;
+        }
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+        const name = hotkeyKeyName(e.code);
+        if (!name) {
+          toast('Эта клавиша не поддерживается как горячая', true);
+          return;
+        }
+        const parts = [];
+        if (e.ctrlKey) parts.push('Ctrl');
+        if (e.altKey) parts.push('Alt');
+        if (e.shiftKey) parts.push('Shift');
+        if (e.metaKey) parts.push('Meta');
+        if (!parts.length) {
+          toast('Нужен модификатор: Ctrl, Alt, Shift или Win', true);
+          return;
+        }
+        parts.push(name);
+        const accelerator = parts.join('+');
+        capturingHotkey = false;
+        hotkeyBtn.blur();
+        invoke('set_hotkey', { accelerator })
+          .then((saved) => {
+            hotkeyBtn.textContent = saved;
+            toast('Горячая клавиша: ' + saved);
+          })
+          .catch((err) => {
+            toast('Не удалось сохранить клавишу: ' + err, true);
+            load();
+          });
+      });
+      hotkeyBtn.addEventListener('blur', () => {
+        if (capturingHotkey) {
+          capturingHotkey = false;
+          load();
+        }
+      });
 
       listen('yunex://status', () => load());
       listen('yunex://update', (event) => {
