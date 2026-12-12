@@ -444,6 +444,17 @@ export function installUi(Y) {
     if (button) setRow(button, true, true);
   }
 
+  /** Греет соединение и первые байты трека в фоне: старт по клику быстрее. */
+  function warmRecord(record) {
+    if (!record?.id || !Y.fast?.prewarm || !Y.catalog?.url) return;
+    Promise.resolve()
+      .then(() => Y.catalog.url(String(record.id)))
+      .then((url) => {
+        if (url) void Y.fast.prewarm(url);
+      })
+      .catch(() => {});
+  }
+
   async function play(record, button) {
     if (!enabled || !isId(record.id)) return;
     if (currentId === record.id) {
@@ -460,6 +471,7 @@ export function installUi(Y) {
     selectPlayer(true);
     ui.nowName.textContent = record.title + (record.artists ? ' · ' + record.artists : '');
     setPlayStatus('Открываем в плеере Яндекс Музыки…');
+    warmRecord(record);
     const r = await Y.native.play(list, index);
     if (seq !== playSeq || !enabled) return;
     if (!r || !r.ok) {
@@ -467,6 +479,9 @@ export function installUi(Y) {
       setPlayStatus(r?.error || 'Не удалось запустить трек.', true);
       return;
     }
+    // Следующий трек очереди греем заранее: переход между треками без ожидания.
+    const next = list[index + 1];
+    if (next) warmRecord(next);
     setPlayStatus('Играет в Яндекс Музыке · поток');
     setTimeout(updateControls, 150);
   }
@@ -753,6 +768,10 @@ export function installUi(Y) {
         setRow(button, true, true);
       }
       button.addEventListener('click', () => play(rec, button));
+      // Наведение/фокус греют соединение и начало файла: клик стартует без ожидания сети.
+      const warmRow = () => warmRecord(rec);
+      row.addEventListener('pointerenter', warmRow);
+      row.addEventListener('focusin', warmRow);
     }
   }
 

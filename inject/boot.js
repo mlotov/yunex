@@ -39,8 +39,9 @@ export function installBoot(Y) {
           }
         }
       }
-      // Прогреваем выбор быстрого зеркала, чтобы первый клик не ждал проверки.
-      if (s.enabled && Y.fast?.status().enabled && Array.isArray(s.ids)) {
+      // Прогреваем выбор быстрого зеркала и соединение до хранилища,
+      // чтобы первый клик не ждал ни проверки зеркал, ни DNS/TLS.
+      if (s.enabled && Y.fast && Array.isArray(s.ids)) {
         for (const id of s.ids.slice(0, 8)) {
           const url = await Y.catalog.url(id).catch(() => null);
           if (url) {

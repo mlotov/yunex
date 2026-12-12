@@ -10,6 +10,9 @@ const RAW =
   /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(?:refs\/heads\/)?([^/]+)\/(.+)$/;
 const TTL = 30 * 60 * 1000;
 const FAIL_TTL = 5 * 60 * 1000;
+const PREWARM_BYTES = 256 * 1024;
+const PREWARM_TTL = 10 * 60 * 1000;
+const PREWARM_TIMEOUT = 4000;
 
 function parts(raw) {
   const m = RAW.exec(raw);
@@ -45,6 +48,8 @@ export function createFast(options) {
   let picking = null;
   let lastRaw = '';
   let failedUntil = 0;
+  const warmed = new Map();
+  const warming = new Set();
 
   function mirrorsEnabled() {
     return settings.all().mirrors === true;
@@ -80,18 +85,34 @@ export function createFast(options) {
   }
 
   async function pick(raw) {
+    // Проверяем зеркала параллельно: раньше первый же мёртвый прокси съедал
+    // свой таймаут, и старт трека ждал сумму таймаутов (до ~4 с).
+    // Побеждает первый ответивший — для старта важнее скорость, чем порядок.
+    const attempts = [];
     for (const candidate of CANDIDATES) {
       const url = candidate.build(raw);
       if (!url) continue;
-      // gh-прокси проверяем коротко: обычно отвечает за 50-300 мс.
-      if (await probe(url, candidate.name === 'jsdelivr' ? 1500 : 900)) {
-        chosen = { name: candidate.name, build: candidate.build, until: now() + TTL };
-        failedUntil = 0;
-        return chosen;
-      }
+      const ms = candidate.name === 'jsdelivr' ? 1500 : 900;
+      attempts.push(
+        probe(url, ms).then((ok) => {
+          if (ok) return candidate;
+          throw new Error(candidate.name);
+        }),
+      );
     }
-    failedUntil = now() + FAIL_TTL;
-    return null;
+    if (!attempts.length) {
+      failedUntil = now() + FAIL_TTL;
+      return null;
+    }
+    try {
+      const candidate = await Promise.any(attempts);
+      chosen = { name: candidate.name, build: candidate.build, until: now() + TTL };
+      failedUntil = 0;
+      return chosen;
+    } catch {
+      failedUntil = now() + FAIL_TTL;
+      return null;
+    }
   }
 
   async function resolve(raw) {
@@ -116,13 +137,95 @@ export function createFast(options) {
     return raw;
   }
 
+  async function prefetch(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), PREWARM_TIMEOUT);
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Range: `bytes=0-${PREWARM_BYTES - 1}` },
+        signal: ctrl.signal,
+        cache: 'default',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      });
+      const length = Number(res.headers?.get?.('content-length') || 0);
+      // Зеркало проигнорировало Range и шлёт весь файл: не качаем его целиком,
+      // прогрев соединения заголовков уже достаточно.
+      if (length > PREWARM_BYTES) {
+        ctrl.abort();
+        return false;
+      }
+      // Отрезок читаем до конца: браузер кладёт его в HTTP-кеш, и медиаэлемент
+      // потом не ждёт эти же байты повторно.
+      if (res.body?.getReader) {
+        const reader = res.body.getReader();
+        let read = 0;
+        try {
+          while (read < PREWARM_BYTES) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            read += value?.length || 0;
+          }
+        } catch {
+          /* отрезок не нужен целиком */
+        } finally {
+          try {
+            await reader.cancel();
+          } catch {
+            /* тело уже закрыто */
+          }
+        }
+      } else {
+        try {
+          await res.arrayBuffer();
+        } catch {
+          /* отрезок не нужен целиком */
+        }
+      }
+      if (res.status === 206 || res.status === 200) {
+        warmed.set(url, now() + PREWARM_TTL);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+      warming.delete(url);
+    }
+  }
+
+  /**
+   * Греет соединение и первые байты трека в фоне, чтобы DNS/TLS/TTFB не
+   * ложились на клик пользователя. Повторные вызовы в пределах PREWARM_TTL
+   * и параллельные дубли не качают отрезок заново.
+   */
+  async function prewarm(raw) {
+    if (typeof raw !== 'string' || !RAW.test(raw)) return false;
+    let url;
+    try {
+      url = await resolve(raw);
+    } catch {
+      return false;
+    }
+    if (!url) return false;
+    if ((warmed.get(url) || 0) > now() || warming.has(url)) return true;
+    warming.add(url);
+    return prefetch(url);
+  }
+
   function warm(raw) {
-    return resolve(raw).catch(() => raw);
+    // Стартовая прогревка при загрузке страницы: выбор зеркала + первые
+    // байты трека из базы, чтобы первый клик не ждал ни того, ни другого.
+    return prewarm(raw)
+      .then(() => resolve(raw))
+      .catch(() => raw);
   }
 
   /** Ошибка загрузки аудио: следующий трек выберет зеркало заново. */
   function invalidate() {
     chosen = null;
+    warmed.clear();
   }
 
   function status() {
@@ -131,8 +234,9 @@ export function createFast(options) {
       mirror: chosen ? chosen.name : null,
       until: chosen ? chosen.until : 0,
       raw: lastRaw,
+      warmed: warmed.size,
     };
   }
 
-  return { resolve, warm, status, invalidate };
+  return { resolve, warm, prewarm, status, invalidate };
 }

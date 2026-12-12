@@ -149,24 +149,31 @@ export function createPlayer(options) {
         try {
           result = await Reflect.apply(originalBatch, this, args);
         } catch (e) {
-          const infos = [];
-          for (const key of ids) {
-            if (!nativeId(key)) continue;
-            const url = await replacement(key).catch(() => null);
-            if (url) infos.push(playableInfo(key, url, request.quality));
-          }
+          // Резолвим параллельно: очередь ждёт не сумму задержек источников.
+          const infos = (
+            await Promise.all(
+              ids.map(async (key) => {
+                if (!nativeId(key)) return null;
+                const url = await replacement(key).catch(() => null);
+                return url ? playableInfo(key, url, request.quality) : null;
+              }),
+            )
+          ).filter(Boolean);
           if (!infos.length) throw e;
           return v2 ? { fileInfos: infos } : { downloadInfos: infos, responseTime: 0, url: '' };
         }
         const field = v2 ? 'fileInfos' : 'downloadInfos';
         const list = result && Array.isArray(result[field]) ? result[field] : null;
         if (!list) return result;
-        const urls = new Map();
-        for (const key of ids) {
-          if (!nativeId(key)) continue;
-          const url = await replacement(key).catch(() => null);
-          if (url) urls.set(key, url);
-        }
+        // Резолвим параллельно: очередь ждёт не сумму задержек источников.
+        const pairs = await Promise.all(
+          ids.map(async (key) => {
+            if (!nativeId(key)) return null;
+            const url = await replacement(key).catch(() => null);
+            return url ? [key, url] : null;
+          }),
+        );
+        const urls = new Map(pairs.filter(Boolean));
         if (!urls.size) return result;
         let changed = false;
         const next = list.map((entry) => {
