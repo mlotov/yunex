@@ -40,8 +40,9 @@ test('buildPayload: собирает поля и чистит пробелы', (
   });
 });
 
-test('looksLikeTrackMenu: TRACK_CONTEXT_MENU и эвристика по пунктам', () => {
+test('looksLikeTrackMenu: TRACK_CONTEXT_MENU, VIBE_CONTEXT_MENU и эвристика по пунктам', () => {
   assert.equal(looksLikeTrackMenu('TRACK_CONTEXT_MENU', []), true);
+  assert.equal(looksLikeTrackMenu('VIBE_CONTEXT_MENU', ['Повторять', 'Поделиться']), true);
   assert.equal(looksLikeTrackMenu('ALBUM_CONTEXT_MENU', ['Поделиться', 'Нравится']), false);
   assert.equal(
     looksLikeTrackMenu('', ['Нравится', 'Моя волна по треку', 'Сообщить о проблеме']),

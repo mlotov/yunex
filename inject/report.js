@@ -17,6 +17,7 @@ const KNOWN_TRACK_MENU_ITEMS = [
   'Добавить в конец очереди',
   'Трейлер',
   'О треке',
+  'Перейти к треку',
 ];
 const CONTEXT_TTL_MS = 15000;
 
@@ -60,7 +61,9 @@ export function buildPayload(rec, pageUrl) {
 
 /** Похоже ли открытое меню на меню трека (а не альбома/плейлиста/настроек). */
 export function looksLikeTrackMenu(testId, texts) {
-  if (String(testId || '').includes('TRACK')) return true;
+  const id = String(testId || '');
+  // TRACK_CONTEXT_MENU — строка/мини-плеер, VIBE_CONTEXT_MENU — «Моя волна».
+  if (id.includes('TRACK') || id.includes('VIBE_CONTEXT_MENU')) return true;
   const set = new Set((texts || []).map((t) => clean(t)));
   let hits = 0;
   for (const phrase of KNOWN_TRACK_MENU_ITEMS) if (set.has(phrase)) hits += 1;
