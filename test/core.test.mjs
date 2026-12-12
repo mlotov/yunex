@@ -7,7 +7,7 @@ const LEGACY_AUDIO =
 const EXTRA_AUDIO =
   'https://raw.githubusercontent.com/seuyh/FckCensorDataAdditional/refs/heads/main/tracks/456';
 const PROJECT_AUDIO =
-  'https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/tracks/600000012345678';
+  'https://raw.githubusercontent.com/Yunex-data/Yandex-Music-UnCensored-Data/refs/heads/main/tracks/600000012345678';
 const PROJECT_AUDIO_MP3 = PROJECT_AUDIO + '.mp3';
 
 const projectIndex = () => ({
@@ -99,7 +99,7 @@ test('audioUrl: проект и legacy-путь, но не индекс/README',
   assert.equal(C.audioUrl(PROJECT_AUDIO + '?x=1'), false);
   assert.equal(
     C.audioUrl(
-      'https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/index.json',
+      'https://raw.githubusercontent.com/Yunex-data/Yandex-Music-UnCensored-Data/refs/heads/main/index.json',
     ),
     false,
   );

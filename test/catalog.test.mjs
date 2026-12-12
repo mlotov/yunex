@@ -5,7 +5,7 @@ import { createCatalog } from '../inject/catalog.js';
 const LEGACY = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/';
 const V2 = 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/';
 const OWN =
-  'https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/';
+  'https://raw.githubusercontent.com/Yunex-data/Yandex-Music-UnCensored-Data/refs/heads/main/';
 
 const legacyAudio = LEGACY + 'tracks/111';
 const projectAudio = OWN + 'tracks/600000012345678';

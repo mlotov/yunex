@@ -13,7 +13,7 @@ const AUDIO =
 const EXTRA_AUDIO =
   /^\/(?:seuyh\/FckCensorDataAdditional|kotzillac\/FckCensorData|d1343243423234\/FckCensorData|S4YN3X\/FkCensorData|artikl95-source\/FckCensorData)\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}$/;
 const PROJECT_BASE =
-  'https://raw.githubusercontent.com/Mag1c3R/Yandex-Music-UnCensored-Data/refs/heads/main/';
+  'https://raw.githubusercontent.com/Yunex-data/Yandex-Music-UnCensored-Data/refs/heads/main/';
 const PROJECT_FILES = /^(?:index\.json|catalog\.json|tracks\/[0-9]{1,20}(?:\.mp3)?)$/;
 const PROJECT_AUDIO = /^tracks\/[0-9]{1,20}(?:\.mp3)?$/;
 
