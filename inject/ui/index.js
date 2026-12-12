@@ -773,6 +773,9 @@ export function installUi(Y) {
       row.addEventListener('pointerenter', warmRow);
       row.addEventListener('focusin', warmRow);
     }
+    // Первые строки греем сразу при рендере: клик обычно следует раньше,
+    // чем успевает отработать прогрев по наведению на медленной сети.
+    for (const rec of (Array.isArray(results) ? results : []).slice(0, 8)) warmRecord(rec);
   }
 
   function renderResults(results) {

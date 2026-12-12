@@ -145,35 +145,35 @@ export function createPlayer(options) {
         if (ids.length === 1) lastKey = ids[0];
         if (!ids.some((k) => nativeId(k) && effectiveEnabled(k)))
           return Reflect.apply(originalBatch, this, args);
-        let result;
-        try {
-          result = await Reflect.apply(originalBatch, this, args);
-        } catch (e) {
-          // Резолвим параллельно: очередь ждёт не сумму задержек источников.
-          const infos = (
-            await Promise.all(
-              ids.map(async (key) => {
-                if (!nativeId(key)) return null;
-                const url = await replacement(key).catch(() => null);
-                return url ? playableInfo(key, url, request.quality) : null;
-              }),
-            )
-          ).filter(Boolean);
-          if (!infos.length) throw e;
-          return v2 ? { fileInfos: infos } : { downloadInfos: infos, responseTime: 0, url: '' };
-        }
-        const field = v2 ? 'fileInfos' : 'downloadInfos';
-        const list = result && Array.isArray(result[field]) ? result[field] : null;
-        if (!list) return result;
-        // Резолвим параллельно: очередь ждёт не сумму задержек источников.
-        const pairs = await Promise.all(
+        // Оригинальный batch и замены восстановленных треков идут параллельно:
+        // раньше замены ждали ответа Яндекс API, и предзагрузка следующего
+        // трека задерживалась на его время целиком.
+        const self = this;
+        const originalPromise = Promise.resolve().then(() =>
+          Reflect.apply(originalBatch, self, args),
+        );
+        const replacementsPromise = Promise.all(
           ids.map(async (key) => {
             if (!nativeId(key)) return null;
             const url = await replacement(key).catch(() => null);
             return url ? [key, url] : null;
           }),
         );
-        const urls = new Map(pairs.filter(Boolean));
+        let result;
+        try {
+          result = await originalPromise;
+        } catch (e) {
+          const urls = new Map((await replacementsPromise).filter(Boolean));
+          const infos = [...urls.entries()].map(([key, url]) =>
+            playableInfo(key, url, request.quality),
+          );
+          if (!infos.length) throw e;
+          return v2 ? { fileInfos: infos } : { downloadInfos: infos, responseTime: 0, url: '' };
+        }
+        const field = v2 ? 'fileInfos' : 'downloadInfos';
+        const list = result && Array.isArray(result[field]) ? result[field] : null;
+        if (!list) return result;
+        const urls = new Map((await replacementsPromise).filter(Boolean));
         if (!urls.size) return result;
         let changed = false;
         const next = list.map((entry) => {
