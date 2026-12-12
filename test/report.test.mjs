@@ -8,7 +8,30 @@ import {
   looksLikeTrackMenu,
   contextFromTrigger,
   createReport,
+  createReportIcon,
+  REPORT_ICON_PATH,
 } from '../inject/report.js';
+
+test('createReportIcon: контурная светло-серая молния 16px', () => {
+  const make = () => ({
+    attrs: {},
+    children: [],
+    style: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(c) { this.children.push(c); },
+  });
+  const doc = { createElementNS: () => make() };
+  const svg = createReportIcon(doc, 'icon-cls');
+  assert.equal(svg.attrs.viewBox, '0 0 24 24');
+  assert.equal(svg.attrs.fill, 'none');
+  assert.equal(svg.attrs.stroke, '#D8D8D8');
+  assert.equal(svg.attrs.class, 'icon-cls');
+  assert.equal(svg.style.width, '16px');
+  assert.equal(svg.style.height, '16px');
+  assert.equal(svg.children.length, 1);
+  assert.equal(svg.children[0].attrs.d, REPORT_ICON_PATH);
+  assert.match(REPORT_ICON_PATH, /^M13 2 /);
+});
 
 test('parseTrackHref: album/track и /track/ID', () => {
   assert.equal(parseTrackHref('/album/track?albumId=44161530&trackId=156281940'), '156281940');

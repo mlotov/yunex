@@ -21,6 +21,33 @@ const KNOWN_TRACK_MENU_ITEMS = [
 ];
 const CONTEXT_TTL_MS = 15000;
 
+/** Силуэт молнии — тот же знак, что у бейджа цензуры в списках треков. */
+export const REPORT_ICON_PATH =
+  'M13 2 4.5 13.2c-.3.4 0 1 .5 1H10l-1 7.3c-.1.6.7.9 1 .4L20 10.8c.3-.4 0-1-.5-1H14l1-7.3c.1-.6-.7-.9-1-.4Z';
+
+/** Контурная молния для пункта меню: тонкая линия, светло-серый, ~16 px. */
+export function createReportIcon(doc, iconClass) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', '#D8D8D8');
+  svg.setAttribute('stroke-width', '1.7');
+  svg.setAttribute('stroke-linejoin', 'miter');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  if (iconClass) svg.setAttribute('class', iconClass);
+  if (svg.style) {
+    svg.style.width = '16px';
+    svg.style.height = '16px';
+    svg.style.flex = 'none';
+  }
+  const path = doc.createElementNS(NS, 'path');
+  path.setAttribute('d', REPORT_ICON_PATH);
+  svg.appendChild(path);
+  return svg;
+}
+
 function clean(value, max = 320) {
   return String(value || '')
     .replace(/\s+/g, ' ')
@@ -261,7 +288,15 @@ export function createReport(options = {}) {
     const refSpan = ref.querySelector ? ref.querySelector('span') : null;
     if (refSpan?.className) span.className = refSpan.className;
     const refIcon = (problemItem || ref).querySelector ? (problemItem || ref).querySelector('svg') : null;
-    if (refIcon?.cloneNode) {
+    let icon;
+    try {
+      icon = createReportIcon(doc, refIcon?.getAttribute?.('class') || '');
+    } catch {
+      icon = null;
+    }
+    if (icon) {
+      span.appendChild(icon);
+    } else if (refIcon?.cloneNode) {
       try {
         span.appendChild(refIcon.cloneNode(true));
       } catch {
