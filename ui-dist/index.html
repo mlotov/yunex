@@ -18,6 +18,15 @@
         --ym-accent-dim: #3d3200;
         --ym-success: #3dd68c;
         --ym-danger: #ff6b6b;
+        /* Liquid glass: полупрозрачные поверхности над градиентным фоном,
+           блик верхней кромки и пружинная кривая для контролов. */
+        --ym-glass: rgba(255, 255, 255, 0.045);
+        --ym-glass-hover: rgba(255, 255, 255, 0.085);
+        --ym-glass-border: rgba(255, 255, 255, 0.09);
+        --ym-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        --ym-blur: blur(16px) saturate(150%);
+        --ym-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+        --ym-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
         color-scheme: dark;
       }
       * {
@@ -25,7 +34,12 @@
       }
       body {
         margin: 0;
-        background: var(--ym-bg);
+        /* Мягкое свечение бренда за стеклом карточек: тёплое пятно слева
+           вверху и холодное справа — иначе backdrop-filter нечего блюрить. */
+        background:
+          radial-gradient(560px 280px at 12% -8%, rgba(255, 204, 0, 0.13), transparent 62%),
+          radial-gradient(520px 300px at 108% 4%, rgba(120, 170, 255, 0.07), transparent 58%),
+          var(--ym-bg);
         color: var(--ym-text);
         font:
           13px/1.45 system-ui,
@@ -46,8 +60,13 @@
         width: 38px;
         height: 38px;
         border-radius: 11px;
-        background: var(--ym-bg-elev);
-        box-shadow: inset 0 0 0 1px #262626;
+        background: var(--ym-glass);
+        -webkit-backdrop-filter: var(--ym-blur);
+        backdrop-filter: var(--ym-blur);
+        box-shadow:
+          inset 0 0 0 1px var(--ym-glass-border),
+          var(--ym-glass-rim),
+          0 6px 18px rgba(0, 0, 0, 0.35);
         display: grid;
         place-items: center;
         flex: none;
@@ -103,6 +122,9 @@
         border-radius: 50%;
         background: var(--ym-text-muted);
         flex: none;
+        transition:
+          background 0.3s var(--ym-ease-out),
+          box-shadow 0.3s var(--ym-ease-out);
       }
       .dot.on {
         background: var(--ym-success);
@@ -113,18 +135,29 @@
       }
       .close {
         -webkit-app-region: no-drag;
-        border: 0;
+        border: 1px solid transparent;
         background: transparent;
         color: var(--ym-text-sec);
         width: 30px;
         height: 30px;
-        border-radius: 8px;
+        border-radius: 9px;
         font-size: 18px;
         cursor: pointer;
+        transition:
+          background 0.18s var(--ym-ease-out),
+          border-color 0.18s var(--ym-ease-out),
+          color 0.18s var(--ym-ease-out),
+          transform 0.18s var(--ym-spring);
       }
       .close:hover {
-        background: var(--ym-bg-hover);
+        background: var(--ym-glass-hover);
+        border-color: var(--ym-glass-border);
+        box-shadow: var(--ym-glass-rim);
         color: var(--ym-text);
+        transform: scale(1.06);
+      }
+      .close:active {
+        transform: scale(0.94);
       }
       main {
         padding: 0 16px 16px;
@@ -136,35 +169,96 @@
       }
       .btn {
         flex: 1;
-        border: 1px solid var(--ym-border);
-        background: var(--ym-bg-elev);
+        border: 1px solid var(--ym-glass-border);
+        background: var(--ym-glass);
+        -webkit-backdrop-filter: var(--ym-blur);
+        backdrop-filter: var(--ym-blur);
+        box-shadow: var(--ym-glass-rim);
         color: var(--ym-text);
-        border-radius: 10px;
+        border-radius: 12px;
         padding: 10px 12px;
         font: inherit;
         font-weight: 600;
         font-size: 12px;
         cursor: pointer;
+        /* «Набухание» контролов из liquid-glass: подъём при наведении,
+           пружинное вдавливание при нажатии. */
         transition:
-          background 0.15s ease,
-          border-color 0.15s ease;
+          background 0.18s var(--ym-ease-out),
+          border-color 0.18s var(--ym-ease-out),
+          box-shadow 0.18s var(--ym-ease-out),
+          transform 0.2s var(--ym-spring);
       }
       .btn:hover {
-        background: var(--ym-bg-hover);
-        border-color: #3a3a3a;
+        background: var(--ym-glass-hover);
+        border-color: rgba(255, 255, 255, 0.16);
+        transform: translateY(-1px);
+      }
+      .btn:active {
+        transform: scale(0.97);
+      }
+      .btn:disabled {
+        opacity: 0.6;
+        cursor: wait;
+        transform: none;
       }
       .btn.primary {
-        background: var(--ym-accent);
+        background: linear-gradient(180deg, var(--ym-accent-hover), var(--ym-accent));
         color: #171200;
-        border-color: var(--ym-accent);
+        border-color: rgba(255, 224, 51, 0.6);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.45),
+          0 6px 20px rgba(255, 204, 0, 0.22);
       }
       .btn.primary:hover {
-        background: var(--ym-accent-hover);
+        background: linear-gradient(180deg, #ffe866, var(--ym-accent-hover));
         border-color: var(--ym-accent-hover);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.5),
+          0 8px 26px rgba(255, 204, 0, 0.3);
       }
       .section {
-        border-top: 1px solid #1e1e1e;
-        padding: 12px 0 4px;
+        margin-top: 12px;
+        padding: 13px 14px 9px;
+        border: 1px solid var(--ym-glass-border);
+        border-radius: 16px;
+        background: var(--ym-glass);
+        -webkit-backdrop-filter: var(--ym-blur);
+        backdrop-filter: var(--ym-blur);
+        box-shadow:
+          var(--ym-glass-rim),
+          0 10px 30px rgba(0, 0, 0, 0.28);
+        animation: section-in 0.38s var(--ym-ease-out) backwards;
+      }
+      .section:nth-of-type(1) {
+        animation-delay: 0.04s;
+      }
+      .section:nth-of-type(2) {
+        animation-delay: 0.1s;
+      }
+      .section:nth-of-type(3) {
+        animation-delay: 0.16s;
+      }
+      @keyframes section-in {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+      }
+      .update-status {
+        margin: -6px 2px 12px;
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--ym-text-sec);
+      }
+      .update-status[hidden] {
+        display: none;
+      }
+      .update-status.ok {
+        color: var(--ym-success);
+      }
+      .update-status.error {
+        color: var(--ym-danger);
       }
       .section-title {
         margin: 0 0 8px;
@@ -212,52 +306,74 @@
       }
       .sw {
         position: relative;
-        width: 40px;
-        height: 22px;
-        border: 0;
+        width: 42px;
+        height: 24px;
+        border: 1px solid rgba(255, 255, 255, 0.07);
         border-radius: 999px;
-        background: #303030;
+        background: rgba(255, 255, 255, 0.09);
+        box-shadow:
+          inset 0 1px 4px rgba(0, 0, 0, 0.55),
+          inset 0 1px 0 rgba(255, 255, 255, 0.05);
         flex: none;
         padding: 0;
         cursor: pointer;
-        transition: background 0.18s ease;
+        transition:
+          background 0.22s var(--ym-ease-out),
+          border-color 0.22s var(--ym-ease-out),
+          box-shadow 0.22s var(--ym-ease-out);
       }
       .sw::after {
         content: '';
         position: absolute;
-        top: 3px;
-        left: 3px;
-        width: 16px;
-        height: 16px;
+        top: 2px;
+        left: 2px;
+        width: 18px;
+        height: 18px;
         border-radius: 50%;
-        background: #9a9a9a;
+        /* Ручка — стеклянный шарик: градиент сверху и мягкая тень. */
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(200, 200, 200, 0.55));
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.7),
+          0 1px 4px rgba(0, 0, 0, 0.5);
         transition:
-          transform 0.18s ease,
-          background 0.18s ease;
+          transform 0.24s var(--ym-spring),
+          background 0.22s var(--ym-ease-out);
+      }
+      .sw:hover {
+        border-color: rgba(255, 255, 255, 0.14);
       }
       .sw[aria-checked='true'] {
         background: var(--ym-accent);
+        border-color: rgba(255, 224, 51, 0.55);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.35),
+          0 2px 10px rgba(255, 204, 0, 0.25);
       }
       .sw[aria-checked='true']::after {
-        transform: translateX(18px);
-        background: #171200;
+        transform: translateX(20px);
+        background: linear-gradient(180deg, #2b2100, #171200);
       }
       .toast {
         position: fixed;
         left: 16px;
         right: 16px;
         bottom: 14px;
-        padding: 10px 12px;
-        border-radius: 10px;
-        background: #1d1d1d;
-        border: 1px solid #333;
+        padding: 11px 13px;
+        border-radius: 14px;
+        background: rgba(26, 26, 28, 0.78);
+        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        backdrop-filter: blur(18px) saturate(160%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
         font-size: 11.5px;
-        box-shadow: 0 8px 24px #000a;
+        line-height: 1.4;
+        box-shadow:
+          var(--ym-glass-rim),
+          0 12px 32px rgba(0, 0, 0, 0.45);
         opacity: 0;
-        transform: translateY(6px);
+        transform: translateY(10px) scale(0.98);
         transition:
-          opacity 0.18s ease,
-          transform 0.18s ease;
+          opacity 0.24s var(--ym-ease-out),
+          transform 0.28s var(--ym-spring);
         pointer-events: none;
       }
       .toast.show {
@@ -270,10 +386,13 @@
       }
       .hotkey-input {
         flex: none;
-        border: 1px solid var(--ym-border);
-        background: var(--ym-bg-elev);
+        border: 1px solid var(--ym-glass-border);
+        background: var(--ym-glass);
+        -webkit-backdrop-filter: var(--ym-blur);
+        backdrop-filter: var(--ym-blur);
+        box-shadow: var(--ym-glass-rim);
         color: var(--ym-text);
-        border-radius: 8px;
+        border-radius: 10px;
         padding: 6px 10px;
         font: inherit;
         font-size: 11.5px;
@@ -281,9 +400,17 @@
         min-width: 132px;
         text-align: center;
         cursor: pointer;
+        transition:
+          background 0.18s var(--ym-ease-out),
+          border-color 0.18s var(--ym-ease-out),
+          transform 0.2s var(--ym-spring);
       }
       .hotkey-input:hover {
-        background: var(--ym-bg-hover);
+        background: var(--ym-glass-hover);
+        transform: translateY(-1px);
+      }
+      .hotkey-input:active {
+        transform: scale(0.97);
       }
       .hotkey-input:focus {
         outline: 2px solid rgba(255, 204, 0, 0.55);
@@ -292,9 +419,10 @@
       .log-view {
         margin: 0 0 14px;
         padding: 10px 12px;
-        background: #0a0a0a;
-        border: 1px solid var(--ym-border);
-        border-radius: 10px;
+        background: rgba(5, 5, 6, 0.72);
+        border: 1px solid var(--ym-glass-border);
+        border-radius: 12px;
+        box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.55);
         font:
           10px/1.5 ui-monospace,
           Consolas,
@@ -310,8 +438,11 @@
         display: none;
       }
       @media (prefers-reduced-motion: reduce) {
-        * {
+        *,
+        *::before,
+        *::after {
           transition: none !important;
+          animation: none !important;
         }
       }
     </style>
@@ -397,6 +528,7 @@
           <button class="btn" id="restart">Перезапустить клиент</button>
           <button class="btn" id="check-now">Проверить обновления</button>
         </div>
+        <div class="update-status" id="update-status" role="status" hidden></div>
         <div class="btn-row">
           <button class="btn" id="toggle-log">Журнал</button>
           <button class="btn" id="open-logs">Папка с логами</button>
@@ -489,9 +621,46 @@
         invoke('restart_client');
         toast('Перезапускаем Яндекс Музыку…');
       });
+      // Проверка обновлений: кнопка показывает ожидание, результат пишется
+      // строкой под кнопкой и тостом (событие yunex://update из Rust).
+      let updatePending = false;
+      let updateTimer = 0;
+
+      function setUpdateStatus(text, kind) {
+        const node = $('update-status');
+        node.textContent = text || '';
+        node.className = 'update-status' + (kind ? ' ' + kind : '');
+        node.hidden = !text;
+      }
+
+      function finishUpdateCheck() {
+        updatePending = false;
+        clearTimeout(updateTimer);
+        const btn = $('check-now');
+        btn.disabled = false;
+        btn.textContent = 'Проверить обновления';
+      }
+
       $('check-now').addEventListener('click', () => {
-        invoke('check_updates');
+        if (updatePending) return;
+        updatePending = true;
+        const btn = $('check-now');
+        btn.disabled = true;
+        btn.textContent = 'Проверяем…';
+        setUpdateStatus('Проверяем обновления на GitHub…');
         toast('Проверяем обновления…');
+        invoke('check_updates').catch(() => {
+          finishUpdateCheck();
+          setUpdateStatus('Не удалось запустить проверку обновлений.', 'error');
+          toast('Не удалось проверить обновления', true);
+        });
+        clearTimeout(updateTimer);
+        updateTimer = setTimeout(() => {
+          if (!updatePending) return;
+          finishUpdateCheck();
+          setUpdateStatus('Нет ответа за 25 секунд. Попробуйте ещё раз.', 'error');
+          toast('Проверка обновлений не ответила вовремя — попробуйте ещё раз', true);
+        }, 25000);
       });
       $('opt-start-client').addEventListener('click', () =>
         toggle('opt-start-client', 'startClientWithApp'),
@@ -598,10 +767,24 @@
       listen('yunex://status', () => load());
       listen('yunex://update', (event) => {
         const data = event.payload || {};
-        if (data.available)
-          toast('Доступна версия ' + data.version + ' — откройте страницу релизов');
-        else if (data.error) toast('Не удалось проверить обновления', true);
-        else toast('Установлена последняя версия ' + data.version);
+        const wasPending = updatePending;
+        finishUpdateCheck();
+        if (data.available) {
+          const text = 'Доступна версия Yunex ' + data.version + ' — открыта страница релизов.';
+          setUpdateStatus(text);
+          toast(text);
+        } else if (data.error) {
+          setUpdateStatus(
+            'Не удалось проверить обновления. Проверьте интернет и попробуйте ещё раз.',
+            'error',
+          );
+          toast('Не удалось проверить обновления', true);
+        } else {
+          const version = data.version || data.current || '—';
+          const text = 'У вас актуальная версия Yunex ' + version + '. Обновление не требуется.';
+          setUpdateStatus(text, 'ok');
+          if (wasPending) toast(text);
+        }
       });
 
       load();

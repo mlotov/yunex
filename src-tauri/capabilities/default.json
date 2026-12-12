@@ -5,6 +5,7 @@
   "windows": ["status"],
   "permissions": [
     "core:default",
+    "core:event:allow-listen",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-close",

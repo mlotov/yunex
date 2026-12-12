@@ -68,6 +68,12 @@ fn check_now(app: AppHandle, manual: bool) {
                 "yunex://update",
                 json!({ "available": false, "error": "network", "current": current }),
             );
+            // Ручная проверка из трея обязана отвечать всегда: иначе при
+            // актуальной версии и при ошибке сети — полная тишина.
+            crate::notify(
+                &app,
+                "Не удалось проверить обновления. Проверьте интернет и попробуйте ещё раз.",
+            );
         }
         return;
     };
@@ -85,7 +91,11 @@ fn check_now(app: AppHandle, manual: bool) {
     } else if manual {
         let _ = app.emit(
             "yunex://update",
-            json!({ "available": false, "version": current }),
+            json!({ "available": false, "version": current, "current": current }),
+        );
+        crate::notify(
+            &app,
+            &format!("У вас актуальная версия Yunex {current} — обновление не требуется."),
         );
     }
 }

@@ -27,11 +27,15 @@
   --ym-success: #3dd68c;
   --ym-danger: #ff6b6b;
 
-  /* Стекло */
+  /* Стекло: блик верхней кромки и тонкий блик снизу дают «линзу»,
+     как у liquid-glass поверхностей; пружина — для контролов. */
   --ym-panel-bg: rgba(22, 22, 24, 0.78);
-  --ym-panel-border: rgba(255, 255, 255, 0.08);
-  --ym-panel-glow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --ym-panel-border: rgba(255, 255, 255, 0.09);
+  --ym-panel-glow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
   --ym-blur: blur(24px) saturate(160%);
+  --ym-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ym-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   --ym-radius: 12px;
   --ym-radius-lg: 20px;
@@ -110,17 +114,22 @@ mark {
   transition:
     border-color 0.16s ease,
     background 0.16s ease,
-    box-shadow 0.16s ease;
+    box-shadow 0.2s var(--ym-ease-out),
+    transform 0.22s var(--ym-spring);
 }
 .launcher:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.18);
+  transform: scale(1.04);
   box-shadow:
-    0 10px 32px #000c,
+    0 12px 36px #000c,
     var(--ym-panel-glow);
 }
-.launcher:active,
+.launcher:active {
+  transform: scale(0.96);
+}
 .launcher.dragging {
   cursor: grabbing;
+  transform: none;
   box-shadow: 0 12px 34px #000c;
 }
 .launcher[aria-expanded='true'] {
@@ -266,10 +275,21 @@ mark {
     0 18px 60px #000c,
     var(--ym-panel-glow);
   overflow: hidden;
+  /* Появление: панель «поднимается» из лаунчера со стартовым масштабом.
+     Анимация перезапускается при каждом показе (display none → flex). */
+  animation: panel-in 0.24s var(--ym-ease-out);
+  --panel-enter-y: 8px;
 }
 .panel.below {
   top: calc(100% + 10px);
   bottom: auto;
+  --panel-enter-y: -8px;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--panel-enter-y)) scale(0.98);
+  }
 }
 .panel.with-player {
   max-height: min(76vh, 660px, calc(100dvh - 156px));
@@ -346,11 +366,16 @@ header.panel-head.dragging {
   transition:
     background 0.15s ease,
     color 0.15s ease,
-    border-color 0.15s ease;
+    border-color 0.15s ease,
+    transform 0.2s var(--ym-spring);
 }
 .icon-btn:hover {
   background: var(--ym-bg-hover);
   color: var(--ym-text);
+  transform: scale(1.08);
+}
+.icon-btn:active {
+  transform: scale(0.92);
 }
 .close-symbol {
   font-size: 19px;
@@ -413,7 +438,7 @@ header.panel-head.dragging {
   border-radius: 50%;
   background: #9a9a9a;
   transition:
-    transform 0.18s ease,
+    transform 0.24s var(--ym-spring),
     background 0.18s ease;
 }
 [aria-pressed='true'] > .switch {
@@ -550,9 +575,18 @@ form.search {
   font-size: 10px;
   font-weight: 600;
   text-align: left;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.2s var(--ym-spring);
 }
 .route:hover {
   background: var(--ym-bg-hover);
+  transform: translateY(-1px);
+}
+.route:active {
+  transform: scale(0.97);
 }
 
 /* ── Строка статуса ───────────────────────────────────────── */
@@ -951,9 +985,12 @@ form.search {
 }
 .now-version {
   flex: none;
-  border: 1px solid var(--ym-border);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 999px;
-  background: var(--ym-bg-elev);
+  background: rgba(255, 255, 255, 0.05);
+  -webkit-backdrop-filter: blur(10px) saturate(150%);
+  backdrop-filter: blur(10px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
   color: var(--ym-text-sec);
   padding: 4px 9px;
   font-size: 9px;
@@ -961,10 +998,19 @@ form.search {
   letter-spacing: 0.2px;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background 0.18s var(--ym-ease-out),
+    color 0.18s var(--ym-ease-out),
+    border-color 0.18s var(--ym-ease-out),
+    transform 0.2s var(--ym-spring);
 }
 .now-version:hover {
   background: var(--ym-bg-hover);
   color: var(--ym-text);
+  transform: scale(1.05);
+}
+.now-version:active {
+  transform: scale(0.95);
 }
 .now-version.restored {
   border-color: rgba(255, 204, 0, 0.45);
@@ -1226,7 +1272,7 @@ form.search {
   border-radius: 50%;
   background: #9a9a9a;
   transition:
-    transform 0.18s ease,
+    transform 0.24s var(--ym-spring),
     background 0.18s ease;
 }
 .sw[aria-pressed='true'],
@@ -1246,14 +1292,20 @@ form.search {
   padding: 9px 12px;
   font-size: 11.5px;
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   transition:
     background 0.15s ease,
     border-color 0.15s ease,
-    color 0.15s ease;
+    color 0.15s ease,
+    transform 0.2s var(--ym-spring);
 }
 .btn:hover {
   background: var(--ym-bg-hover);
   border-color: #3a3a3a;
+  transform: translateY(-1px);
+}
+.btn:active {
+  transform: scale(0.97);
 }
 .btn.primary {
   background: rgba(255, 255, 255, 0.92);
@@ -1311,15 +1363,19 @@ form.search {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid #333;
-  border-radius: 10px;
-  background: #1d1d1d;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 13px;
+  background: rgba(26, 26, 28, 0.82);
+  -webkit-backdrop-filter: var(--ym-blur);
+  backdrop-filter: var(--ym-blur);
   color: var(--ym-text);
   font-size: 11px;
   line-height: 1.35;
-  box-shadow: 0 8px 24px #000a;
-  animation: toast-in 0.18s ease;
+  box-shadow:
+    var(--ym-panel-glow),
+    0 10px 30px #000a;
+  animation: toast-in 0.26s var(--ym-spring);
 }
 .toast.error {
   border-color: rgba(255, 107, 107, 0.4);
@@ -1338,7 +1394,7 @@ form.search {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(10px) scale(0.96);
   }
 }
 
