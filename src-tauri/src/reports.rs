@@ -1,46 +1,21 @@
 // Сообщения о цензуре из меню Яндекс Музыки («Сообщить о цензуре»):
 // страница шлёт payload по heartbeat-WebSocket, здесь он валидируется,
-// всегда пишется в локальный журнал и по возможности доставляется дальше:
-// сначала в Telegram боту пользователя (токен хранится только локально,
-// в telegram.json окна статуса), иначе — GitHub Issue через `gh`.
-// Внешняя сеть — тем же приёмом, что и проверка обновлений: системный
-// PowerShell (.NET) вместо полноценного HTTPS-стека в бинарнике.
+// всегда пишется в локальный журнал и доставляется разработчику Yunex
+// в публичную Google-форму «Цензура нашлась» (единственный внешний канал,
+// работает у всех пользователей без настройки).
+// Внешняя сеть — curl.exe, тем же приёмом, что и проверка обновлений,
+// вместо полноценного HTTPS-стека в бинарнике.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::config;
-
-/// Локальная конфигурация Telegram-бота (файл telegram.json в каталоге данных).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TelegramConfig {
-    pub bot_token: String,
-    pub chat_id: String,
-}
-
-pub fn load_config(dir: &Path) -> TelegramConfig {
-    std::fs::read_to_string(dir.join(config::TELEGRAM_CONFIG_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<TelegramConfig>(&raw).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_config(dir: &Path, cfg: &TelegramConfig) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(dir);
-    let raw = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(config::TELEGRAM_CONFIG_FILE), raw).map_err(|e| e.to_string())
-}
-
-pub fn is_configured(cfg: &TelegramConfig) -> bool {
-    !cfg.bot_token.trim().is_empty() && !cfg.chat_id.trim().is_empty()
-}
 
 /// Сообщение о цензуре от страницы (поля уже обрезаны на клиенте, но
 /// серверной валидации это не отменяет).
@@ -100,159 +75,136 @@ fn display_title(report: &CensorReport) -> String {
     }
 }
 
-pub fn format_telegram_text(report: &CensorReport) -> String {
-    let mut lines = vec![
-        "Сообщить о цензуре".to_string(),
-        String::new(),
-        format!("Трек: {}", display_title(report)),
-    ];
-    if !report.artists.is_empty() {
-        lines.push(format!("Исполнитель: {}", report.artists));
+/// Достать сессионный токен fbzx из HTML страницы формы. Google ротирует
+/// его при каждом GET, поэтому брать его надо из свежего viewform
+/// в той же сессии (куки), что и сам POST.
+fn extract_fbzx(html: &str) -> Option<String> {
+    let marker = "name=\"fbzx\" value=\"";
+    let start = html.find(marker)? + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"')?;
+    let token = &rest[..end];
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
     }
-    if !report.id.is_empty() {
-        lines.push(format!("ID: {}", report.id));
-    }
-    if !report.url.is_empty() {
-        lines.push(format!("Ссылка: {}", report.url));
-    }
-    if !report.source_page.is_empty() {
-        lines.push(format!("Страница: {}", report.source_page));
-    }
-    lines.push(String::new());
-    lines.push("Отправлено из Yunex (меню «Сообщить о цензуре» в Яндекс Музыке)".to_string());
-    lines.join("\n")
 }
 
-fn format_issue_body(report: &CensorReport) -> String {
-    let mut lines = vec![
-        "Сообщение о цензуре из Яндекс Музыки (кнопка Yunex «Сообщить о цензуре»)".to_string(),
-        String::new(),
-        format!("**Трек:** {}", display_title(report)),
-    ];
-    if !report.artists.is_empty() {
-        lines.push(format!("**Исполнитель:** {}", report.artists));
-    }
-    if !report.id.is_empty() {
-        lines.push(format!("**ID:** {}", report.id));
-    }
-    if !report.url.is_empty() {
-        lines.push(format!("**Ссылка:** {}", report.url));
-    }
-    if !report.source_page.is_empty() {
-        lines.push(format!("**Страница:** {}", report.source_page));
-    }
-    lines.join("\n")
+/// Параметры POST в Google-форму (`--data-urlencode` для curl.exe; каждый
+/// элемент — строка `имя=значение`, URL-кодирование делает curl).
+/// Рецепт проверен вживую на форме «Цензура нашлась»: обязателен свежий
+/// fbzx из GET той же сессии, куки между GET и POST и submissionTimestamp
+/// в миллисекундах — без него Google молча перерисовывает форму с
+/// сохранёнными значениями (HTTP 200, но ответ не записан).
+fn google_form_data_args(report: &CensorReport, fbzx: &str) -> Vec<String> {
+    let partial = serde_json::to_string(&json!([null, null, fbzx])).unwrap_or_default();
+    vec![
+        format!("{}={}", config::FORM_ENTRY_TRACK, display_title(report)),
+        format!("{}={}", config::FORM_ENTRY_ARTIST, report.artists),
+        format!("{}={}", config::FORM_ENTRY_ID, report.id),
+        format!("{}={}", config::FORM_ENTRY_URL, report.url),
+        format!("{}={}", config::FORM_ENTRY_PAGE, report.source_page),
+        format!("fbzx={fbzx}"),
+        format!("partialResponse={partial}"),
+        "pageHistory=0".to_string(),
+        "fvv=1".to_string(),
+        format!("submissionTimestamp={}", now_ms()),
+    ]
 }
 
-/// Отправка в Telegram через PowerShell (.NET): тело собирается в JSON на
-/// стороне PowerShell из env-переменных, токен не светится в командной строке.
-pub fn send_telegram(cfg: &TelegramConfig, text: &str) -> Result<(), String> {
-    const SCRIPT: &str = concat!(
-        "$ErrorActionPreference='Stop'; ",
-        "try { ",
-        "$body = @{ chat_id=$env:YUNEX_TG_CHAT; text=$env:YUNEX_TG_TEXT } | ConvertTo-Json -Compress; ",
-        "$url = 'https://api.telegram.org/bot' + $env:YUNEX_TG_TOKEN + '/sendMessage'; ",
-        "$bytes = [System.Text.Encoding]::UTF8.GetBytes($body); ",
-        "$r = Invoke-RestMethod -Uri $url -Method Post -Body $bytes ",
-        "-ContentType 'application/json; charset=utf-8' -TimeoutSec 15; ",
-        "if ($r.ok) { 'TELEGRAM_OK' } else { 'TELEGRAM_ERROR' } ",
-        "} catch { ",
-        "$msg = $_.Exception.Message; ",
-        "if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $msg = $msg + ' ' + $_.ErrorDetails.Message }; ",
-        "Write-Output ('ERROR: ' + $msg) }"
-    );
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        SCRIPT,
-    ])
-    .env("YUNEX_TG_TOKEN", cfg.bot_token.trim())
-    .env("YUNEX_TG_CHAT", cfg.chat_id.trim())
-    .env("YUNEX_TG_TEXT", text);
+fn run_curl(args: &[String]) -> Result<String, String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = cmd.output().map_err(|e| format!("не удалось запустить PowerShell: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if stdout.contains("TELEGRAM_OK") {
-        return Ok(());
+    let out = cmd
+        .output()
+        .map_err(|e| format!("curl.exe не запустился: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let last = stderr
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("curl отклонил запрос");
+        return Err(last.trim().to_string());
     }
-    let last = stdout
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Err(if last.is_empty() {
-        "Telegram отклонил запрос".to_string()
-    } else {
-        last
-    })
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// GitHub Issue через gh с таймаутом: gh без авторизации завершается быстро,
-/// но зависший процесс не должен держать ответ странице минутами.
-fn gh_issue(report: &CensorReport) -> Result<String, String> {
-    let title: String = {
-        let base = if report.artists.is_empty() {
-            format!("Цензура: {}", display_title(report))
-        } else {
-            format!("Цензура: {} — {}", display_title(report), report.artists)
-        };
-        base.chars().take(120).collect()
-    };
-    let body = format_issue_body(report);
-    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
-    std::thread::spawn(move || {
-        let mut cmd = Command::new("gh");
-        cmd.args([
-            "issue",
-            "create",
-            "--repo",
-            config::REPORT_REPO,
-            "--title",
-            &title,
-            "--body",
-            &body,
-        ]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+/// Отправить отчёт в публичную Google-форму через curl.exe: GET viewform
+/// (куки + свежий fbzx), затем POST formResponse в той же сессии.
+fn send_google_form(data_dir: &Path, report: &CensorReport) -> Result<(), String> {
+    const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                      (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    let jar = data_dir.join(format!(
+        "gform-cookies-{}-{}.txt",
+        std::process::id(),
+        now_ms()
+    ));
+    let jar_arg = jar.to_string_lossy().to_string();
+
+    let get_args: Vec<String> = vec![
+        "-s".into(),
+        "-L".into(),
+        "--max-time".into(),
+        "15".into(),
+        "-A".into(),
+        UA.into(),
+        "-c".into(),
+        jar_arg.clone(),
+        "-b".into(),
+        jar_arg.clone(),
+        config::FORM_VIEW_URL.into(),
+    ];
+    let get_result = run_curl(&get_args);
+    let html = match get_result {
+        Ok(html) => html,
+        Err(e) => {
+            let _ = std::fs::remove_file(&jar);
+            return Err(e);
         }
-        let result = match cmd.output() {
-            Ok(out) if out.status.success() => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                Ok(stdout
-                    .lines()
-                    .rev()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string())
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let last = stderr
-                    .lines()
-                    .rev()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or("gh отклонил запрос");
-                Err(last.trim().to_string())
-            }
-            Err(e) => Err(format!("gh не запустился: {e}")),
-        };
-        let _ = tx.send(result);
-    });
-    rx.recv_timeout(Duration::from_secs(12))
-        .map_err(|_| "gh issue create завис (таймаут 12 секунд)".to_string())?
+    };
+    let Some(fbzx) = extract_fbzx(&html) else {
+        let _ = std::fs::remove_file(&jar);
+        return Err("Google-форма не отдала fbzx".to_string());
+    };
+
+    let mut post_args: Vec<String> = vec![
+        "-s".into(),
+        "--max-time".into(),
+        "20".into(),
+        "-A".into(),
+        UA.into(),
+        "-b".into(),
+        jar_arg.clone(),
+        "-c".into(),
+        jar_arg.clone(),
+        "-e".into(),
+        config::FORM_VIEW_URL.into(),
+        "-H".into(),
+        "Origin: https://docs.google.com".into(),
+        "-X".into(),
+        "POST".into(),
+    ];
+    for field in google_form_data_args(report, &fbzx) {
+        post_args.push("--data-urlencode".into());
+        post_args.push(field);
+    }
+    post_args.push(config::FORM_RESPONSE_URL.into());
+
+    let post_result = run_curl(&post_args);
+    let _ = std::fs::remove_file(&jar);
+    let body = post_result?;
+    if body.contains("Ответ записан") || body.contains("Your response has been recorded") {
+        Ok(())
+    } else {
+        Err("Google-форма не подтвердила запись ответа".to_string())
+    }
 }
 
 fn ack(ok: bool, delivered: &str, detail: &str) -> Value {
@@ -267,24 +219,26 @@ fn ack(ok: bool, delivered: &str, detail: &str) -> Value {
 
 pub struct ReportService {
     data_dir: PathBuf,
-    allow_gh_issue: bool,
+    allow_google_form: bool,
 }
 
 impl ReportService {
     pub fn new(data_dir: PathBuf) -> Self {
-        // Отключение fallback'а для тестов и ручной проверки: YUNEX_REPORT_NO_GH=1.
-        let allow_gh_issue = std::env::var_os("YUNEX_REPORT_NO_GH").is_none();
+        // Отключение внешней доставки для тестов и ручной проверки:
+        // YUNEX_REPORT_NO_FORM=1 — только локальный журнал.
+        let allow_google_form = std::env::var_os("YUNEX_REPORT_NO_FORM").is_none();
         Self {
             data_dir,
-            allow_gh_issue,
+            allow_google_form,
         }
     }
 
     #[cfg(test)]
-    fn with_gh(data_dir: PathBuf, allow_gh_issue: bool) -> Self {
+    fn with_form(data_dir: PathBuf, allow_google_form: bool) -> Self {
+        // Тесты не ходят в сеть.
         Self {
             data_dir,
-            allow_gh_issue,
+            allow_google_form,
         }
     }
 
@@ -318,29 +272,16 @@ impl ReportService {
         }
 
         let mut delivered = "local";
-        let mut detail = "Сохранено в журнал Yunex. Telegram не настроен — укажите токен бота в окне статуса Yunex.".to_string();
+        let mut detail = "Сохранено в журнал Yunex.".to_string();
         let mut errors: Vec<String> = Vec::new();
 
-        let cfg = load_config(&self.data_dir);
-        if is_configured(&cfg) {
-            match send_telegram(&cfg, &format_telegram_text(&report)) {
+        if self.allow_google_form {
+            match send_google_form(&self.data_dir, &report) {
                 Ok(()) => {
-                    delivered = "telegram";
-                    detail = "Сообщение о цензуре отправлено в Telegram и сохранено в журнал Yunex.".to_string();
+                    delivered = "google_form";
+                    detail = "Сообщение о цензуре отправлено разработчику Yunex через Google-форму и сохранено в журнал Yunex.".to_string();
                 }
-                Err(e) => errors.push(format!("Telegram: {e}")),
-            }
-        }
-
-        if delivered == "local" && self.allow_gh_issue {
-            match gh_issue(&report) {
-                Ok(url) => {
-                    delivered = "github";
-                    detail = format!(
-                        "Создан GitHub Issue: {url}. Также сохранено в журнал Yunex."
-                    );
-                }
-                Err(e) => errors.push(format!("GitHub: {e}")),
+                Err(e) => errors.push(format!("Google-форма: {e}")),
             }
         }
 
@@ -372,9 +313,9 @@ mod tests {
     }
 
     #[test]
-    fn handle_saves_to_local_journal_without_telegram() {
+    fn handle_saves_to_local_journal() {
         let dir = test_dir("local");
-        let service = ReportService::with_gh(dir.clone(), false);
+        let service = ReportService::with_form(dir.clone(), false);
         let msg = json!({
             "type": "censor-report",
             "id": "156281940",
@@ -395,7 +336,7 @@ mod tests {
     #[test]
     fn handle_rejects_empty_report_and_bad_id() {
         let dir = test_dir("reject");
-        let service = ReportService::with_gh(dir.clone(), false);
+        let service = ReportService::with_form(dir.clone(), false);
         let empty = service.handle(&json!({"type": "censor-report"}));
         assert_eq!(empty["ok"], false);
         let bad = service.handle(&json!({"id": "not-digits", "title": "X"}));
@@ -412,5 +353,55 @@ mod tests {
         });
         let report = sanitize(&msg).expect("report");
         assert_eq!(report.url, "");
+    }
+
+    #[test]
+    fn extract_fbzx_reads_hidden_input() {
+        let html = r#"<input type="hidden" name="fbzx" value="-1131835512984884658">"#;
+        assert_eq!(
+            extract_fbzx(html).as_deref(),
+            Some("-1131835512984884658")
+        );
+        assert_eq!(extract_fbzx("<input name=\"other\" value=\"x\">"), None);
+        assert_eq!(extract_fbzx(""), None);
+    }
+
+    #[test]
+    fn google_form_args_carry_all_fields() {
+        let report = CensorReport {
+            id: "120344480".to_string(),
+            title: "Song".to_string(),
+            artists: "Artist".to_string(),
+            url: "https://music.yandex.ru/track/120344480".to_string(),
+            source: "track_menu".to_string(),
+            source_page: "https://music.yandex.ru/album/28683194".to_string(),
+        };
+        let args = google_form_data_args(&report, "FBZXTOKEN");
+        let joined = args.join("\n");
+        assert!(joined.contains(&format!("{}=Song", config::FORM_ENTRY_TRACK)), "{joined}");
+        assert!(joined.contains(&format!("{}=Artist", config::FORM_ENTRY_ARTIST)), "{joined}");
+        assert!(joined.contains(&format!("{}=120344480", config::FORM_ENTRY_ID)), "{joined}");
+        assert!(
+            joined.contains(&format!(
+                "{}=https://music.yandex.ru/track/120344480",
+                config::FORM_ENTRY_URL
+            )),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!(
+                "{}=https://music.yandex.ru/album/28683194",
+                config::FORM_ENTRY_PAGE
+            )),
+            "{joined}"
+        );
+        assert!(joined.contains("fbzx=FBZXTOKEN"), "{joined}");
+        assert!(joined.contains(r#"partialResponse=[null,null,"FBZXTOKEN"]"#), "{joined}");
+        assert!(joined.contains("pageHistory=0"), "{joined}");
+        assert!(joined.contains("fvv=1"), "{joined}");
+        assert!(
+            args.iter().any(|a| a.starts_with("submissionTimestamp=")),
+            "{joined}"
+        );
     }
 }

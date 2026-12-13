@@ -123,67 +123,6 @@ fn check_updates(state: State<AppState>) {
     let _ = state.tx.send(Command::CheckUpdates);
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TelegramState {
-    configured: bool,
-    chat_id: String,
-}
-
-#[tauri::command]
-fn get_telegram_state() -> TelegramState {
-    let cfg = reports::load_config(&settings::data_dir());
-    TelegramState {
-        configured: reports::is_configured(&cfg),
-        chat_id: cfg.chat_id,
-    }
-}
-
-/// Сохранить токен бота и chat_id локально (telegram.json в каталоге данных).
-/// Токен обратно фронтенду не возвращается: get_telegram_state отдаёт только
-/// факт настройки и chat_id.
-#[tauri::command]
-fn set_telegram_config(token: String, chat_id: String) -> Result<(), String> {
-    let token = token.trim().to_string();
-    let chat_id = chat_id.trim().to_string();
-    if token.is_empty() && chat_id.is_empty() {
-        return reports::save_config(
-            &settings::data_dir(),
-            &reports::TelegramConfig::default(),
-        );
-    }
-    // Пустой токен при уже сохранённом — оставить старый (поле в UI не показывает
-    // существующий токен, меняется только chat_id).
-    let dir = settings::data_dir();
-    let existing = reports::load_config(&dir);
-    let token = if token.is_empty() {
-        existing.bot_token.clone()
-    } else {
-        token
-    };
-    if token.is_empty() || chat_id.is_empty() {
-        return Err("Укажите и токен бота, и chat_id".to_string());
-    }
-    if !token.contains(':') || token.len() < 20 {
-        return Err("Похоже, токен бота некорректен: ожидается формат 123456789:AA...".to_string());
-    }
-    reports::save_config(
-        &dir,
-        &reports::TelegramConfig { bot_token: token, chat_id },
-    )
-}
-
-#[tauri::command]
-fn test_telegram() -> Result<String, String> {
-    let cfg = reports::load_config(&settings::data_dir());
-    if !reports::is_configured(&cfg) {
-        return Err("Сначала укажите токен бота и chat_id и сохраните их".to_string());
-    }
-    reports::send_telegram(&cfg, "Yunex: тестовое сообщение о цензуре — всё работает.")
-        .map_err(|e| format!("Не удалось отправить в Telegram: {e}"))?;
-    Ok("Тестовое сообщение отправлено в Telegram".to_string())
-}
-
 #[tauri::command]
 fn show_status_window(app: tauri::AppHandle) {
     tray::show_status(&app);
@@ -385,9 +324,6 @@ pub fn run() {
             set_app_setting,
             set_page_setting,
             check_updates,
-            get_telegram_state,
-            set_telegram_config,
-            test_telegram,
             show_status_window,
             hide_status_window,
             set_hotkey,
@@ -400,6 +336,38 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                return;
+            }
+            // Потеря фокуса прячет окно статуса в трей: оно не должно висеть
+            // поверх Яндекс Музыки. Но в момент показа окно «моргает»
+            // фокусом (true→false за миллисекунды, пока менеджер окон
+            // передаёт ему foreground), поэтому прячем только если оно
+            // непрерывно было в фокусе дольше 800 мс: ложные срабатывания
+            // при открытии игнорируются, реальный уход в другое окно —
+            // нет.
+            if window.label() == "status" {
+                static LAST_FOCUS_TRUE_MS: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                if let tauri::WindowEvent::Focused(focused) = event {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    if *focused {
+                        LAST_FOCUS_TRUE_MS
+                            .store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        // Прячем только после реального фокуса: если окно
+                        // показали, но фокус ему так и не дали (last == 0),
+                        // или false пришёл в первые 800 мс после фокуса
+                        // (моргание при открытии) — оставляем как есть.
+                        let last =
+                            LAST_FOCUS_TRUE_MS.load(std::sync::atomic::Ordering::Relaxed);
+                        if last != 0 && now_ms.saturating_sub(last) > 800 {
+                            let _ = window.hide();
+                        }
+                    }
+                }
             }
         })
         .run(tauri::generate_context!())

@@ -42,9 +42,18 @@ pub const PORT_FILE: &str = "port.json";
 pub const UPDATE_REPO: &str = "mlotov/yunex";
 pub const RELEASES_URL: &str = "https://github.com/mlotov/yunex/releases";
 
-/// Настройки Telegram-бота для сообщений о цензуре (токен — только локально).
-pub const TELEGRAM_CONFIG_FILE: &str = "telegram.json";
 /// Журнал принятых сообщений о цензуре (JSONL, по одному сообщению в строке).
 pub const REPORT_LOG_FILE: &str = "censor-reports.jsonl";
-/// Репозиторий, куда fallback-доставка создаёт GitHub Issue через `gh`.
-pub const REPORT_REPO: &str = "Yunex-data/Yunex_data03";
+
+/// Публичная Google-форма «Цензура нашлась» — единственный внешний канал
+/// доставки сообщений о цензуре разработчику Yunex. Entry id соответствуют
+/// форме по порядку полей: Трек, Исполнитель, ID, Ссылка, Страница.
+pub const FORM_VIEW_URL: &str =
+    "https://docs.google.com/forms/d/e/1FAIpQLScUR76_Eta3ZkZDcsJm5iFmmnPOukd_HWvT1OaHkJz-0aQT_Q/viewform";
+pub const FORM_RESPONSE_URL: &str =
+    "https://docs.google.com/forms/d/e/1FAIpQLScUR76_Eta3ZkZDcsJm5iFmmnPOukd_HWvT1OaHkJz-0aQT_Q/formResponse";
+pub const FORM_ENTRY_TRACK: &str = "entry.534831661";
+pub const FORM_ENTRY_ARTIST: &str = "entry.344884058";
+pub const FORM_ENTRY_ID: &str = "entry.207830877";
+pub const FORM_ENTRY_URL: &str = "entry.242796545";
+pub const FORM_ENTRY_PAGE: &str = "entry.2074875323";
