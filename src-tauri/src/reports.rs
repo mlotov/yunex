@@ -99,11 +99,16 @@ fn extract_fbzx(html: &str) -> Option<String> {
 /// сохранёнными значениями (HTTP 200, но ответ не записан).
 fn google_form_data_args(report: &CensorReport, fbzx: &str) -> Vec<String> {
     let partial = serde_json::to_string(&json!([null, null, fbzx])).unwrap_or_default();
+    // Удалённые треки: ID и ссылки на трек в интерфейсе нет, а поля формы
+    // обязательны — с пустыми значениями Google ответ не записывает.
+    // Плейсхолдер «—» только для формы; в журнале поля остаются пустыми.
+    let id_entry = if report.id.is_empty() { "—" } else { &report.id };
+    let url_entry = if report.url.is_empty() { "—" } else { &report.url };
     vec![
         format!("{}={}", config::FORM_ENTRY_TRACK, display_title(report)),
         format!("{}={}", config::FORM_ENTRY_ARTIST, report.artists),
-        format!("{}={}", config::FORM_ENTRY_ID, report.id),
-        format!("{}={}", config::FORM_ENTRY_URL, report.url),
+        format!("{}={}", config::FORM_ENTRY_ID, id_entry),
+        format!("{}={}", config::FORM_ENTRY_URL, url_entry),
         format!("{}={}", config::FORM_ENTRY_PAGE, report.source_page),
         format!("fbzx={fbzx}"),
         format!("partialResponse={partial}"),
@@ -401,6 +406,31 @@ mod tests {
         assert!(joined.contains("fvv=1"), "{joined}");
         assert!(
             args.iter().any(|a| a.starts_with("submissionTimestamp=")),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn google_form_args_deleted_track_placeholders() {
+        let report = CensorReport {
+            id: String::new(),
+            title: "NO Cover".to_string(),
+            artists: "Ofx 23".to_string(),
+            url: String::new(),
+            source: "deleted_row".to_string(),
+            source_page: "music-application://desktop/playlists?playlistUuid=lk.x".to_string(),
+        };
+        let args = google_form_data_args(&report, "FBZXTOKEN");
+        let joined = args.join("\n");
+        assert!(joined.contains(&format!("{}=NO Cover", config::FORM_ENTRY_TRACK)), "{joined}");
+        assert!(joined.contains(&format!("{}=Ofx 23", config::FORM_ENTRY_ARTIST)), "{joined}");
+        assert!(joined.contains(&format!("{}=—", config::FORM_ENTRY_ID)), "{joined}");
+        assert!(joined.contains(&format!("{}=—", config::FORM_ENTRY_URL)), "{joined}");
+        assert!(
+            joined.contains(&format!(
+                "{}=music-application://desktop/playlists?playlistUuid=lk.x",
+                config::FORM_ENTRY_PAGE
+            )),
             "{joined}"
         );
     }

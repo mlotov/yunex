@@ -6,9 +6,15 @@
  * Клик собирает название, исполнителя, ID и ссылку на трек и отправляет их
  * приложению Yunex коротким WebSocket-сообщением на heartbeat-сервер;
  * дальше Rust доставляет отчёт в Google-форму разработчика и журнал.
+ *
+ * Удалённые треки (например, в «Мне нравится») кнопки ⋯ не имеют, поэтому
+ * Yunex добавляет её сам: клик открывает мини-меню с тем же пунктом.
+ * ID у удалённого трека в DOM нет — в отчёт идут название и исполнитель.
  */
 
 const REPORT_ITEM_ATTR = 'data-ymu-report-item';
+const DELETED_BTN_ATTR = 'data-ymu-report-deleted-btn';
+const DELETED_MENU_ATTR = 'data-ymu-report-deleted-menu';
 const TRIGGER_LABEL = 'Контекстное меню';
 const KNOWN_TRACK_MENU_ITEMS = [
   'Моя волна по треку',
@@ -149,6 +155,57 @@ export function contextFromTrigger(trigger, doc) {
 }
 
 /**
+ * Удалённый (недоступный) трек: строка без кнопки ⋯. Маркеры в Яндекс Музыке:
+ * классы `CommonTrack_root_disabled` / `Meta_root_disabled` (суффиксы CSS-
+ * модулей меняются от сборки к сборке, середина имени стабильна) и
+ * aria-label строки «Воспроизведение недоступно …».
+ */
+export function isDeletedTrackRow(row) {
+  if (!row) return false;
+  const cls = String(row.className || '');
+  if (cls.includes('CommonTrack_root_disabled') || cls.includes('Meta_root_disabled')) return true;
+  const label = clean(row.getAttribute?.('aria-label') || '');
+  if (label.startsWith('Воспроизведение недоступно')) return true;
+  return !!row.querySelector?.('[class*="Meta_root_disabled"]');
+}
+
+/**
+ * Контекст удалённого трека из его строки: название — `TRACK_TITLE` плюс
+ * `TRACK_VERSION` («NO» + « Cover»), артист — ссылка SEPARATED_ARTIST_TITLE
+ * (aria-label «Артист …»). Ссылки на трек у удалённых строк нет, поэтому ID
+ * остаётся пустым — разработчик найдёт трек по названию и исполнителю.
+ */
+export function deletedTrackContext(row) {
+  if (!row) return null;
+  const titleEl = row.querySelector?.('[data-test-id="TRACK_TITLE"]');
+  const versionEl = row.querySelector?.('[data-test-id="TRACK_VERSION"]');
+  let title = clean([titleEl?.textContent, versionEl?.textContent].filter(Boolean).join(' '));
+  if (!title) {
+    const label = clean(row.getAttribute?.('aria-label') || '');
+    const prefix = 'Воспроизведение недоступно ';
+    if (label.startsWith(prefix)) title = clean(label.slice(prefix.length));
+  }
+  const artistAnchors = row.querySelectorAll
+    ? [...row.querySelectorAll('a[data-test-id="SEPARATED_ARTIST_TITLE"]')]
+    : [];
+  const artists = [
+    ...new Set(
+      artistAnchors
+        .map((a) => {
+          const label = clean(a.getAttribute?.('aria-label') || '');
+          return label.startsWith('Артист ') ? clean(label.slice(7)) : clean(a.textContent);
+        })
+        .filter(Boolean),
+    ),
+  ].join(', ');
+  let id = '';
+  const anchors = row.querySelectorAll ? [...row.querySelectorAll('a[href]')] : [];
+  const ids = new Set(anchors.map((a) => parseTrackHref(a.getAttribute('href'))).filter(Boolean));
+  if (ids.size === 1) [id] = ids;
+  return title || id ? { id, title, artists, source: 'deleted_row' } : null;
+}
+
+/**
  * @param {{native?: any, onStatus?: (text: string, error?: boolean) => void,
  *   document?: Document, window?: any, port?: number, WebSocketImpl?: any,
  *   timeoutMs?: number}} [options]
@@ -163,6 +220,7 @@ export function createReport(options = {}) {
   let started = false;
   let lastContext = null; // {rec, at}
   let observer = null;
+  let deletedMenu = null; // {el, btn, cleanup} — открытое мини-меню удалённого трека
 
   const port = () => options.port ?? (win.__YUNEX_HB_PORT__ ? Number(win.__YUNEX_HB_PORT__) : 0);
 
@@ -330,6 +388,192 @@ export function createReport(options = {}) {
     content.insertBefore(btn, content.firstChild);
   }
 
+  function closeDeletedMenu() {
+    if (!deletedMenu) return;
+    try {
+      deletedMenu.cleanup?.();
+    } catch {
+      /* уже снято */
+    }
+    try {
+      deletedMenu.el?.remove();
+    } catch {
+      /* уже удалено */
+    }
+    deletedMenu = null;
+  }
+
+  /** Иконка ⋯: клонируем svg настоящей кнопки меню, иначе рисуем три точки. */
+  function createDotsIcon(refBtn) {
+    const refSvg = refBtn?.querySelector?.('svg');
+    if (refSvg?.cloneNode) {
+      try {
+        return refSvg.cloneNode(true);
+      } catch {
+        /* нарисуем свою */
+      }
+    }
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
+    svg.setAttribute('fill', '#D8D8D8');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (const cx of [5, 12, 19]) {
+      const circle = doc.createElementNS(NS, 'circle');
+      circle.setAttribute('cx', String(cx));
+      circle.setAttribute('cy', '12');
+      circle.setAttribute('r', '1.8');
+      svg.appendChild(circle);
+    }
+    return svg;
+  }
+
+  /** Мини-меню удалённого трека с единственным пунктом «Сообщить о цензуре». */
+  function openDeletedMenu(btn, row) {
+    closeDeletedMenu();
+    const menu = doc.createElement('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute(DELETED_MENU_ATTR, '1');
+    menu.style.cssText =
+      'position:fixed;z-index:2147483646;background:rgba(26,26,26,0.92);' +
+      'backdrop-filter:blur(16px);border-radius:16px;padding:8px;min-width:230px;' +
+      'box-shadow:0 12px 32px rgba(0,0,0,0.5);font-family:inherit;';
+    const item = doc.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitem');
+    item.style.cssText =
+      'display:flex;align-items:center;gap:10px;width:100%;padding:8px;border:0;' +
+      'border-radius:8px;background:transparent;color:rgba(255,255,255,0.88);' +
+      'font:inherit;font-size:14px;line-height:20px;cursor:pointer;text-align:left;';
+    item.addEventListener('mouseenter', () => {
+      item.style.background = 'rgba(255,255,255,0.08)';
+    });
+    item.addEventListener('mouseleave', () => {
+      item.style.background = 'transparent';
+    });
+    try {
+      item.appendChild(createReportIcon(doc, ''));
+    } catch {
+      /* иконка не обязательна */
+    }
+    item.appendChild(doc.createTextNode('Сообщить о цензуре'));
+    item.addEventListener(
+      'click',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rec = deletedTrackContext(row);
+        closeDeletedMenu();
+        if (rec) {
+          lastContext = { rec, at: Date.now() };
+          void submit();
+        } else {
+          onStatus('Не удалось определить трек для сообщения о цензуре', true);
+        }
+      },
+      true,
+    );
+    menu.appendChild(item);
+    (doc.body || doc.documentElement)?.appendChild(menu);
+    const r = btn.getBoundingClientRect?.() || { left: 0, right: 0, top: 0, bottom: 0 };
+    const mw = menu.offsetWidth || 230;
+    const mh = menu.offsetHeight || 52;
+    const viewH = win.innerHeight || 0;
+    let top = r.bottom + 6;
+    if (viewH && top + mh > viewH - 8) top = Math.max(8, r.top - mh - 6);
+    menu.style.left = `${Math.max(8, r.right - mw)}px`;
+    menu.style.top = `${top}px`;
+
+    const onDocDown = (e) => {
+      if (!menu.contains?.(e.target)) closeDeletedMenu();
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') closeDeletedMenu();
+    };
+    const onScroll = () => closeDeletedMenu();
+    doc.addEventListener('pointerdown', onDocDown, true);
+    doc.addEventListener('keydown', onKey, true);
+    win.addEventListener?.('scroll', onScroll, true);
+    win.addEventListener?.('resize', onScroll, true);
+    deletedMenu = {
+      el: menu,
+      btn,
+      cleanup: () => {
+        doc.removeEventListener('pointerdown', onDocDown, true);
+        doc.removeEventListener('keydown', onKey, true);
+        win.removeEventListener?.('scroll', onScroll, true);
+        win.removeEventListener?.('resize', onScroll, true);
+      },
+    };
+  }
+
+  /**
+   * Кнопка ⋯ в строку удалённого трека. Стили и svg клонируются у настоящей
+   * кнопки меню соседней обычной строки; aria-label намеренно другой
+   * («Контекстное меню» зарезервирован под захват контекста обычных строк).
+   */
+  function ensureDeletedButton(row) {
+    if (!row?.querySelector) return;
+    if (row.querySelector(`[${DELETED_BTN_ATTR}]`)) return;
+    if (row.querySelector('[data-test-id="TRACK_CONTEXT_MENU_BUTTON"]')) return;
+    const bar = row.querySelector('[class*="CommonControlsBar_root"]') || row;
+    const refBtn = doc.querySelector?.('button[data-test-id="TRACK_CONTEXT_MENU_BUTTON"]') || null;
+    const refWrap =
+      refBtn?.parentElement && refBtn.parentElement !== bar ? refBtn.parentElement : null;
+    const wrap = doc.createElement('div');
+    if (refWrap?.className) wrap.className = refWrap.className;
+    if (bar === row) wrap.style.marginLeft = 'auto';
+    wrap.setAttribute(DELETED_BTN_ATTR, '1');
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    if (refBtn?.className) btn.className = refBtn.className;
+    else {
+      btn.style.cssText =
+        'width:32px;height:32px;border-radius:50%;background:transparent;border:0;' +
+        'display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;';
+    }
+    btn.setAttribute('aria-label', 'Сообщить о цензуре');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute(DELETED_BTN_ATTR, '1');
+    btn.appendChild(createDotsIcon(refBtn));
+    const swallow = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    btn.addEventListener('pointerdown', swallow, true);
+    btn.addEventListener(
+      'click',
+      (e) => {
+        swallow(e);
+        openDeletedMenu(btn, row);
+      },
+      true,
+    );
+    wrap.appendChild(btn);
+    bar.appendChild(wrap);
+  }
+
+  function scanDeleted() {
+    if (!doc.querySelectorAll) return;
+    if (deletedMenu && !deletedMenu.btn?.isConnected) closeDeletedMenu();
+    let rows;
+    try {
+      rows = [
+        ...doc.querySelectorAll(
+          '[class*="CommonTrack_root_disabled"], [data-test-id="TRACK_PLAYLIST"]',
+        ),
+      ];
+    } catch {
+      return;
+    }
+    for (const row of rows) {
+      if (isDeletedTrackRow(row)) ensureDeletedButton(row);
+    }
+  }
+
   function scan() {
     if (!doc.querySelectorAll) return;
     for (const menu of doc.querySelectorAll('[role="menu"]')) {
@@ -363,9 +607,13 @@ export function createReport(options = {}) {
     started = true;
     doc.addEventListener('pointerdown', onTriggerEvent, true);
     doc.addEventListener('click', onTriggerEvent, true);
-    observer = new win.MutationObserver(() => scan());
+    observer = new win.MutationObserver(() => {
+      scan();
+      scanDeleted();
+    });
     observer.observe(doc.body, { childList: true, subtree: true });
     scan();
+    scanDeleted();
   }
 
   function stop() {
@@ -379,7 +627,10 @@ export function createReport(options = {}) {
       /* уже отключён */
     }
     observer = null;
-    doc.querySelectorAll?.(`[${REPORT_ITEM_ATTR}]`).forEach((n) => n.remove());
+    closeDeletedMenu();
+    doc
+      .querySelectorAll?.(`[${REPORT_ITEM_ATTR}], [${DELETED_BTN_ATTR}], [${DELETED_MENU_ATTR}]`)
+      .forEach((n) => n.remove());
   }
 
   return { start, stop, sendReport, submit };

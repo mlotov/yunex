@@ -7,6 +7,8 @@ import {
   buildPayload,
   looksLikeTrackMenu,
   contextFromTrigger,
+  isDeletedTrackRow,
+  deletedTrackContext,
   createReport,
   createReportIcon,
   REPORT_ICON_PATH,
@@ -233,4 +235,115 @@ test('submit: delivered=local — error-тост «не удалось отпр�
   assert.match(toasts[1].text, /^Не удалось отправить разработчику Yunex — /);
   assert.match(toasts[1].text, /только в журнал Yunex/);
   FakeWS.ack = { type: 'report-ack', ok: true, delivered: 'local', detail: 'saved' };
+});
+
+function fakeDeletedRow({
+  className = '',
+  ariaLabel = '',
+  title = null,
+  version = null,
+  metaDisabled = false,
+  artists = [],
+  trackHrefs = [],
+} = {}) {
+  const artistAnchors = artists.map((a) => ({
+    getAttribute: (n) => (n === 'aria-label' ? (a.label ?? null) : null),
+    textContent: a.text ?? '',
+  }));
+  const anchors = trackHrefs.map((h) => fakeAnchor(h, ''));
+  return {
+    className,
+    getAttribute: (n) => (n === 'aria-label' ? ariaLabel : null),
+    querySelector: (sel) =>
+      sel === '[data-test-id="TRACK_TITLE"]'
+        ? title
+          ? { textContent: title }
+          : null
+        : sel === '[data-test-id="TRACK_VERSION"]'
+          ? version
+            ? { textContent: version }
+            : null
+          : sel === '[class*="Meta_root_disabled"]'
+            ? metaDisabled
+              ? {}
+              : null
+            : null,
+    querySelectorAll: (sel) =>
+      sel === 'a[data-test-id="SEPARATED_ARTIST_TITLE"]'
+        ? artistAnchors
+        : sel === 'a[href]'
+          ? anchors
+          : [],
+  };
+}
+
+test('isDeletedTrackRow: классы disabled и aria-label недоступности', () => {
+  assert.equal(
+    isDeletedTrackRow(
+      fakeDeletedRow({ className: 'CommonTrack_root__i6shE CommonTrack_root_disabled__vDyCm' }),
+    ),
+    true,
+  );
+  assert.equal(isDeletedTrackRow(fakeDeletedRow({ metaDisabled: true })), true);
+  assert.equal(
+    isDeletedTrackRow(fakeDeletedRow({ ariaLabel: 'Воспроизведение недоступно Ofx 23 NO' })),
+    true,
+  );
+  assert.equal(
+    isDeletedTrackRow(
+      fakeDeletedRow({ className: 'CommonTrack_root__i6shE', ariaLabel: 'Воспроизведение Song' }),
+    ),
+    false,
+  );
+  assert.equal(isDeletedTrackRow(null), false);
+});
+
+test('deletedTrackContext: название с версией и артист по aria-label (NO Cover Ofx 23)', () => {
+  const row = fakeDeletedRow({
+    className: 'CommonTrack_root_disabled__vDyCm',
+    ariaLabel: 'Воспроизведение недоступно Ofx 23 NO',
+    title: 'NO',
+    version: ' Cover',
+    artists: [{ label: 'Артист Ofx 23', text: 'Ofx 23' }],
+  });
+  assert.deepEqual(deletedTrackContext(row), {
+    id: '',
+    title: 'NO Cover',
+    artists: 'Ofx 23',
+    source: 'deleted_row',
+  });
+});
+
+test('deletedTrackContext: ID из ссылки трека, фолбэк названия из aria-label, пустая строка — null', () => {
+  const withHref = fakeDeletedRow({
+    title: 'Song',
+    artists: [{ text: 'Singer' }],
+    trackHrefs: ['/track/12345'],
+  });
+  assert.deepEqual(deletedTrackContext(withHref), {
+    id: '12345',
+    title: 'Song',
+    artists: 'Singer',
+    source: 'deleted_row',
+  });
+  const byLabel = fakeDeletedRow({ ariaLabel: 'Воспроизведение недоступно Artist Title' });
+  assert.equal(deletedTrackContext(byLabel).title, 'Artist Title');
+  assert.equal(deletedTrackContext(fakeDeletedRow()), null);
+  assert.equal(deletedTrackContext(null), null);
+});
+
+test('deletedTrackContext: payload без ID проходит проверку submit по названию', () => {
+  const rec = deletedTrackContext(
+    fakeDeletedRow({
+      title: 'NO',
+      version: ' Cover',
+      artists: [{ label: 'Артист Ofx 23', text: 'Ofx 23' }],
+    }),
+  );
+  const payload = buildPayload(rec, 'music-application://desktop/playlists?playlistUuid=lk.x');
+  assert.equal(payload.id, '');
+  assert.equal(payload.url, '');
+  assert.equal(payload.title, 'NO Cover');
+  assert.equal(payload.artists, 'Ofx 23');
+  assert.equal(payload.source, 'deleted_row');
 });
