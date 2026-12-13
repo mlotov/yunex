@@ -1,6 +1,6 @@
 {
   "name": "yunex",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Компаньон для Яндекс Музыки: восстановление цензурированных треков",
   "private": true,
   "author": "Yunex",

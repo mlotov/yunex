@@ -19,7 +19,10 @@ async function main() {
     platform: 'browser',
     target: ['chrome110'],
     charset: 'utf8',
-    sourcemap: 'inline',
+    // Минификация и без sourcemap: inline-карта съедала больше половины
+    // бандла. Для отладки в страницы вернуть sourcemap: 'inline' временно.
+    minify: true,
+    sourcemap: false,
     legalComments: 'none',
     loader: { '.css': 'text' },
     logLevel: 'warning',

@@ -301,6 +301,9 @@ export function installUi(Y) {
   }
 
   function selectPlayer(show) {
+    // stopAudio может дёрнуть выбор плеера уже после unmount (ui === null) —
+    // без гарда это давало TypeError в консоль страницы.
+    if (!ui) return;
     ui.now.hidden = !show;
     ui.panel.classList.toggle('with-player', show);
   }
