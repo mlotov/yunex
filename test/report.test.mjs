@@ -149,6 +149,7 @@ test('contextFromTrigger: фолбэк на единственного арти�
 
 class FakeWS {
   static last = null;
+  static ack = { type: 'report-ack', ok: true, delivered: 'local', detail: 'saved' };
 
   constructor(url) {
     this.url = url;
@@ -158,11 +159,7 @@ class FakeWS {
 
   send(data) {
     this.sent = data;
-    queueMicrotask(() =>
-      this.onmessage?.({
-        data: JSON.stringify({ type: 'report-ack', ok: true, delivered: 'local', detail: 'saved' }),
-      }),
-    );
+    queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(FakeWS.ack) }));
   }
 
   close() {}
@@ -202,12 +199,37 @@ test('submit: без контекста не отправляет, с плеер
   assert.equal(FakeWS.last, null);
 
   toasts.length = 0;
+  FakeWS.ack = { type: 'report-ack', ok: true, delivered: 'google_form', detail: 'saved' };
   const withPlayer = fakeReport({
     onStatus,
     native: { state: () => ({ id: '777', title: 'Playing Song', artists: 'Playing Singer' }) },
   });
   await withPlayer.submit();
   assert.equal(toasts.length, 2);
+  assert.match(toasts[0].text, /Отправляю/);
+  assert.equal(toasts[0].error, false);
   assert.equal(toasts[1].text, 'saved');
+  assert.equal(toasts[1].error, false);
   assert.equal(JSON.parse(FakeWS.last.sent).id, '777');
+});
+
+test('submit: delivered=local — error-тост «не удалось отправить разработчику»', async () => {
+  const toasts = [];
+  const onStatus = (text, error) => toasts.push({ text, error: !!error });
+  FakeWS.ack = {
+    type: 'report-ack',
+    ok: true,
+    delivered: 'local',
+    detail: 'Сохранено только в журнал Yunex. Доставка не удалась — Google-форма: timeout',
+  };
+  const report = fakeReport({
+    onStatus,
+    native: { state: () => ({ id: '888', title: 'Local Song', artists: 'Local Singer' }) },
+  });
+  await report.submit();
+  assert.equal(toasts.length, 2);
+  assert.equal(toasts[1].error, true);
+  assert.match(toasts[1].text, /^Не удалось отправить разработчику Yunex — /);
+  assert.match(toasts[1].text, /только в журнал Yunex/);
+  FakeWS.ack = { type: 'report-ack', ok: true, delivered: 'local', detail: 'saved' };
 });

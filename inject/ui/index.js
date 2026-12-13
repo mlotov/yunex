@@ -245,7 +245,10 @@ export function installUi(Y) {
     ui.toast.classList.toggle('error', error);
     ui.toast.querySelector('.toast-icon').textContent = error ? '!' : '✓';
     ui.toast.classList.remove('hidden');
-    toastTimer = setTimeout(() => ui?.toast.classList.add('hidden'), 3800);
+    toastTimer = setTimeout(
+      () => ui?.toast.classList.add('hidden'),
+      error ? 7000 : 4500,
+    );
   }
 
   function showEmpty(
@@ -1374,10 +1377,11 @@ export function installUi(Y) {
       more,
       empty,
       now,
-      toast,
       settings.sheet,
     );
-    root.append(style, panel, launcher);
+    // Тост — в корне shadow DOM, а не внутри панели: уведомления должны
+    // быть видны и при закрытой панели (панель скрывается через hidden).
+    root.append(style, panel, launcher, toast);
     document.documentElement.append(host);
 
     ui = {

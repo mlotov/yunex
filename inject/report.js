@@ -251,10 +251,18 @@ export function createReport(options = {}) {
     onStatus('Отправляю сообщение о цензуре…');
     try {
       const ack = await sendReport(payload);
-      onStatus(
-        ack.detail || (ack.ok ? 'Сообщение о цензуре отправлено' : 'Не удалось отправить сообщение'),
-        !ack.ok,
-      );
+      // Успех — только реальная доставка разработчику; «local» (остался
+      // лишь в журнале Yunex) показываем как ошибку, иначе непонятно,
+      // дошло сообщение или нет.
+      if (ack.delivered === 'google_form') {
+        onStatus(ack.detail || 'Сообщение о цензуре отправлено разработчику Yunex');
+      } else {
+        onStatus(
+          'Не удалось отправить разработчику Yunex — ' +
+            (ack.detail || 'сохранено только в локальный журнал Yunex'),
+          true,
+        );
+      }
     } catch (e) {
       onStatus('Не удалось отправить сообщение о цензуре: ' + (e?.message || e), true);
     }

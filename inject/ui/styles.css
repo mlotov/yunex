@@ -1355,11 +1355,17 @@ form.search {
 
 /* ── Тост ─────────────────────────────────────────────────── */
 .toast {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 12px;
-  z-index: 4;
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  width: fit-content;
+  max-width: min(560px, calc(100vw - 28px));
+  /* Как у лаунчера: внутри shadow DOM z-index соревнуется со всей
+     страницей Яндекс Музыки, у её карточек/плеера встречаются большие
+     значения — с обычным z-index тост просто перекрывался. */
+  z-index: 2147483646;
+  pointer-events: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1394,7 +1400,7 @@ form.search {
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.96);
+    transform: translateX(-50%) translateY(10px) scale(0.96);
   }
 }
 
