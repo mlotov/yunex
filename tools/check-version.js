@@ -48,7 +48,9 @@ if (tag) sources.push(['git tag', tag]);
 let failed = false;
 for (const [name, version] of sources) {
   const valid = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version);
-  console.log(`${(name + ':').padEnd(28)} ${version || '(пусто)'}${valid ? '' : '  ← некорректная версия'}`);
+  console.log(
+    `${(name + ':').padEnd(28)} ${version || '(пусто)'}${valid ? '' : '  ← некорректная версия'}`,
+  );
   if (!valid) failed = true;
 }
 

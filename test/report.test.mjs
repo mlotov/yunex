@@ -17,8 +17,12 @@ test('createReportIcon: контурная светло-серая молния 
     attrs: {},
     children: [],
     style: {},
-    setAttribute(k, v) { this.attrs[k] = v; },
-    appendChild(c) { this.children.push(c); },
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    },
+    appendChild(c) {
+      this.children.push(c);
+    },
   });
   const doc = { createElementNS: () => make() };
   const svg = createReportIcon(doc, 'icon-cls');
@@ -94,11 +98,10 @@ function fakeLabelledButton(label) {
 }
 
 test('contextFromTrigger: артист кнопкой «Артист …» (Коллекция)', () => {
-  const row = fakeNode(
-    [fakeAnchor('/album/track?trackId=25319594', 'Мама, я люблю')],
-    null,
-    [fakeLabelledButton('Трек Мама, я люблю'), fakeLabelledButton('Артист Anacondaz')],
-  );
+  const row = fakeNode([fakeAnchor('/album/track?trackId=25319594', 'Мама, я люблю')], null, [
+    fakeLabelledButton('Трек Мама, я люблю'),
+    fakeLabelledButton('Артист Anacondaz'),
+  ]);
   const trigger = fakeNode([], row);
   const rec = contextFromTrigger(trigger, null);
   assert.equal(rec.id, '25319594');
@@ -129,10 +132,7 @@ test('contextFromTrigger: строка трека с артистом', () => {
 });
 
 test('contextFromTrigger: слишком широкий контейнер — null', () => {
-  const page = fakeNode([
-    fakeAnchor('/track/111', 'One'),
-    fakeAnchor('/track/222', 'Two'),
-  ]);
+  const page = fakeNode([fakeAnchor('/track/111', 'One'), fakeAnchor('/track/222', 'Two')]);
   const trigger = fakeNode([], page);
   assert.equal(contextFromTrigger(trigger, null), null);
 });
@@ -141,7 +141,8 @@ test('contextFromTrigger: фолбэк на единственного арти�
   const row = fakeNode([fakeAnchor('/album/track?trackId=999', 'Solo Track')]);
   const trigger = fakeNode([], row);
   const doc = {
-    querySelectorAll: (sel) => (sel === 'a[href*="/artist/"]' ? [fakeAnchor('/artist/7', 'Album Artist')] : []),
+    querySelectorAll: (sel) =>
+      sel === 'a[href*="/artist/"]' ? [fakeAnchor('/artist/7', 'Album Artist')] : [],
   };
   const rec = contextFromTrigger(trigger, doc);
   assert.equal(rec.artists, 'Album Artist');

@@ -8,8 +8,7 @@ import * as C from './vendor/core.js';
 
 const LEGACY = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/';
 const V2 = 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/';
-const OWN =
-  'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/';
+const OWN = 'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/';
 
 const CACHE_KEY = 'ymu:catalog:v2';
 const CACHE_VERSION = 4; // v4: репозиторий OWN переименован в Yunex-data/Yunex_data03

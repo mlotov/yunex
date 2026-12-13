@@ -18,7 +18,7 @@ function fakeNative() {
     child: null,
     memoizedProps: { value: sonata },
   };
-  const el = { '__reactFiber$test': fiber };
+  const el = { __reactFiber$test: fiber };
   const doc = { querySelectorAll: () => [el] };
   return { native: createNative({ document: doc }), captured };
 }

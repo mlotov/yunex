@@ -145,10 +145,7 @@ export function createNative(options = {}) {
     // начала списка играл бы 200-й трек вместо любого за его пределами.
     const WINDOW = 200;
     const requested = Math.max(0, Math.min(all.length - 1, Number(index) || 0));
-    const start = Math.max(
-      0,
-      Math.min(requested - WINDOW / 2, Math.max(0, all.length - WINDOW)),
-    );
+    const start = Math.max(0, Math.min(requested - WINDOW / 2, Math.max(0, all.length - WINDOW)));
     const records = all.slice(start, start + WINDOW);
     const at = requested - start;
     try {

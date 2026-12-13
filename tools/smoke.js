@@ -61,7 +61,10 @@ async function poll(fn, timeoutMs, intervalMs = 400) {
     await sleep(intervalMs);
   }
   throw new Error(
-    'таймаут за ' + timeoutMs + ' мс' + (lastError ? ' (последняя ошибка: ' + lastError.message + ')' : ''),
+    'таймаут за ' +
+      timeoutMs +
+      ' мс' +
+      (lastError ? ' (последняя ошибка: ' + lastError.message + ')' : ''),
   );
 }
 

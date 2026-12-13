@@ -245,10 +245,7 @@ export function installUi(Y) {
     ui.toast.classList.toggle('error', error);
     ui.toast.querySelector('.toast-icon').textContent = error ? '!' : '✓';
     ui.toast.classList.remove('hidden');
-    toastTimer = setTimeout(
-      () => ui?.toast.classList.add('hidden'),
-      error ? 7000 : 4500,
-    );
+    toastTimer = setTimeout(() => ui?.toast.classList.add('hidden'), error ? 7000 : 4500);
   }
 
   function showEmpty(

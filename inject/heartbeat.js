@@ -69,11 +69,7 @@ export function startHeartbeat(Y) {
 
   function tick() {
     if (stopped) return;
-    if (
-      !ws ||
-      ws.readyState === WebSocket.CLOSED ||
-      ws.readyState === WebSocket.CLOSING
-    ) {
+    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
       try {
         ws = new WebSocket(`ws://127.0.0.1:${port}`);
       } catch {

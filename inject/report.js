@@ -58,7 +58,8 @@ function clean(value, max = 320) {
 /** ID трека из ссылки Яндекс Музыки (`/track/123`, `trackId=123`). */
 export function parseTrackHref(href) {
   const text = String(href || '');
-  const m = text.match(/[?&]trackId=(\d{1,20})(?:&|$)/) || text.match(/\/track\/(\d{1,20})(?:[/?&#]|$)/);
+  const m =
+    text.match(/[?&]trackId=(\d{1,20})(?:&|$)/) || text.match(/\/track\/(\d{1,20})(?:[/?&#]|$)/);
   return m ? m[1] : '';
 }
 
@@ -119,7 +120,9 @@ export function contextFromTrigger(trigger, doc) {
       let title = clean(link.textContent);
       // В «Коллекции» и похожих списках название/артист — кнопки с
       // aria-label «Трек …» / «Артист …», а не ссылки.
-      const labelled = node.querySelectorAll ? [...node.querySelectorAll('button[aria-label]')] : [];
+      const labelled = node.querySelectorAll
+        ? [...node.querySelectorAll('button[aria-label]')]
+        : [];
       for (const b of labelled) {
         const label = clean(b.getAttribute('aria-label'));
         if (!title && label.startsWith('Трек ')) title = clean(label.slice(5));
@@ -161,8 +164,7 @@ export function createReport(options = {}) {
   let lastContext = null; // {rec, at}
   let observer = null;
 
-  const port = () =>
-    options.port ?? (win.__YUNEX_HB_PORT__ ? Number(win.__YUNEX_HB_PORT__) : 0);
+  const port = () => options.port ?? (win.__YUNEX_HB_PORT__ ? Number(win.__YUNEX_HB_PORT__) : 0);
 
   function playerContext() {
     try {
@@ -295,7 +297,9 @@ export function createReport(options = {}) {
     const span = doc.createElement('span');
     const refSpan = ref.querySelector ? ref.querySelector('span') : null;
     if (refSpan?.className) span.className = refSpan.className;
-    const refIcon = (problemItem || ref).querySelector ? (problemItem || ref).querySelector('svg') : null;
+    const refIcon = (problemItem || ref).querySelector
+      ? (problemItem || ref).querySelector('svg')
+      : null;
     let icon;
     try {
       icon = createReportIcon(doc, refIcon?.getAttribute?.('class') || '');

@@ -12,8 +12,7 @@ const AUDIO =
   /^\/(?:Hazzz895\/FckCensorData|fcensor-data\/FkCensorData_(?:0[1-9]|[1-9][0-9]))\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}$/;
 const EXTRA_AUDIO =
   /^\/(?:seuyh\/FckCensorDataAdditional|kotzillac\/FckCensorData|d1343243423234\/FckCensorData|S4YN3X\/FkCensorData|artikl95-source\/FckCensorData)\/(?:refs\/heads\/)?main\/tracks\/\d{1,20}$/;
-const PROJECT_BASE =
-  'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/';
+const PROJECT_BASE = 'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/';
 const PROJECT_FILES = /^(?:index\.json|catalog\.json|tracks\/[0-9]{1,20}(?:\.mp3)?)$/;
 const PROJECT_AUDIO = /^tracks\/[0-9]{1,20}(?:\.mp3)?$/;
 
