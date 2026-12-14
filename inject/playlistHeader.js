@@ -88,6 +88,24 @@ function inMenuOrDialog(el) {
   );
 }
 
+/**
+ * Кнопка «Слушать/Воспроизведение» шапки по ЛЮБОМУ источнику подписи.
+ * На альбомах у неё aria-label «Воспроизведение» (regex по одной aria
+ * не матчился), видимый текст «Слушать», data-test-id PLAY_BUTTON.
+ * Раньше fallback случайно находил пункт «Играть следующим» из меню
+ * альбома (testid с PLAY) — с guard'ом от меню нужен настоящий хит.
+ * @param {any} el
+ */
+function isPlayButton(el) {
+  const re = /слуш|воспроиз|игра|play/i;
+  return (
+    re.test(el?.getAttribute?.('aria-label') || '') ||
+    re.test(el?.getAttribute?.('title') || '') ||
+    re.test(el?.getAttribute?.('data-test-id') || '') ||
+    re.test(el?.textContent || '')
+  );
+}
+
 function idFromHref(href) {
   const m =
     /\/track\/(\d{1,20})(?:[/?&#]|$)/.exec(href || '') ||
@@ -133,7 +151,7 @@ export function findHeaderFallback(doc) {
     !bar?.contains?.(b) &&
     !b.hasAttribute?.(MARK);
   const btns = [...doc.querySelectorAll('button, [role="button"], a')].filter(ok);
-  const play = btns.find((b) => /слуш|игра|play/i.test(labelOf(b)));
+  const play = btns.find(isPlayButton);
   if (!play) return null;
   let host = play.parentElement;
   for (let i = 0; host && i < 5; i++) {

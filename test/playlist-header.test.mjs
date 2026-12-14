@@ -640,3 +640,41 @@ test('меню «⋯» трека: «Скачать» из меню — не я�
     mod.stop();
   }
 });
+
+test('альбом: без «Скачать» fallback находит настоящую «Воспроизведение», а не пункт меню', async () => {
+  const doc = new FakeDoc();
+  const { header, dl } = playlistPage(doc, ['111']);
+  dl.remove();
+  // Живая кнопка шапки альбома: aria «Воспроизведение», текст «Слушать»,
+  // data-test-id PLAY_BUTTON — по одной aria regex её не находил.
+  const playBtn = header.children[0];
+  playBtn.setAttribute('aria-label', 'Воспроизведение');
+  playBtn.setAttribute('data-test-id', 'PLAY_BUTTON');
+  playBtn.textContent = 'Слушать';
+  // Пункт «Играть следующим» из постоянного меню альбома (testid с PLAY):
+  // раньше fallback цеплялся за него, с guard'ом от меню — не должен.
+  const menu = new FakeEl('div');
+  menu.setAttribute('role', 'menu');
+  const menuPlayNext = new FakeEl('button');
+  menuPlayNext.setAttribute('data-test-id', 'ALBUM_CONTEXT_MENU_PLAY_NEXT_BUTTON');
+  menu.append(menuPlayNext);
+  doc.body.append(menu);
+
+  const anchor = findHeaderFallback(doc);
+  assert.equal(anchor, header.children[2], 'якорь — последняя кнопка видимой шапки');
+  assert.equal(anchor.getAttribute('aria-label'), 'Ещё');
+
+  const { mod } = makeHeader(doc);
+  mod.start();
+  try {
+    await sleep(40);
+    assert.equal(
+      header.querySelectorAll('.ymu-hbolt').length,
+      1,
+      'молния вернулась в шапку альбома',
+    );
+    assert.equal(menu.querySelectorAll('.ymu-hbolt').length, 0, 'в меню альбома молнии нет');
+  } finally {
+    mod.stop();
+  }
+});
