@@ -152,8 +152,8 @@ class FakeDoc {
     this.created.push(el);
     return el;
   }
-  getElementById() {
-    return null;
+  getElementById(id) {
+    return this.created.find((e) => e.id === id) || null;
   }
   querySelector(sel) {
     if (sel.includes('/track/')) return this.anchors[0] || null;
@@ -248,7 +248,13 @@ test('шапка: ⚡ сразу справа от «Скачать», клас�
     const style = doc.head.children.find((c) => c.tagName === 'STYLE');
     assert.ok(style, 'стиль кнопки внедрён');
     assert.match(style.textContent, /width:\s*40px/, 'круг 40px как у соседей');
-    assert.match(style.textContent, /rgba\(42,42,42/, 'тёмный фон #2A2A2A');
+    assert.match(
+      style.textContent,
+      /background:rgba\(255,255,255,\.08\)/,
+      'стеклянный фон как у соседей (цвет альбома просвечивает)',
+    );
+    assert.match(style.textContent, /backdrop-filter:saturate\(1\.8\) blur\(15px\)/, 'blur стекла');
+    assert.match(style.textContent, /margin-left:8px/, 'чуть правее предыдущей кнопки');
     assert.match(style.textContent, /round/, 'border-radius:50%');
     assert.match(style.textContent, /:hover/, 'hover-эффект');
     assert.match(style.textContent, /color:#e6e6e6/, 'светлая иконка');
@@ -674,6 +680,28 @@ test('альбом: без «Скачать» fallback находит насто
       'молния вернулась в шапку альбома',
     );
     assert.equal(menu.querySelectorAll('.ymu-hbolt').length, 0, 'в меню альбома молнии нет');
+  } finally {
+    mod.stop();
+  }
+});
+
+test('стиль обновляется на месте: переживший реинжект старый тег получает новый CSS', async () => {
+  const doc = new FakeDoc();
+  playlistPage(doc, ['111']);
+  // Старый тег стиля от предыдущего бандла (страница не перезагружалась).
+  const stale = doc.createElement('style');
+  stale.id = 'ymu-hbolt-style';
+  stale.textContent = '.ymu-hbolt{background:rgba(42,42,42,.85)}';
+  doc.head.append(stale);
+  const { mod } = makeHeader(doc);
+  mod.start();
+  try {
+    await sleep(30);
+    assert.match(
+      stale.textContent,
+      /rgba\(255,255,255,\.08\)/,
+      'текст старого тега заменён актуальным стилем',
+    );
   } finally {
     mod.stop();
   }

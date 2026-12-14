@@ -26,9 +26,12 @@ const POLL_MS = 90;
 const DOWNLOAD_CONCURRENCY = 3;
 
 // Двойной класс — специфичность выше одного класса соседних кнопок:
-// характеристики круглых иконок шапки (40px, тёмный круг, светлая иконка,
-// hover светлее) гарантируются нашим CSS, а не только скопированными
-// классами (иначе background:transparent отсюда перекрывал их фон).
+// характеристики круглых иконок шапки (40px, светлая иконка, hover светлее)
+// гарантируются нашим CSS, а не только скопированными классами.
+// Фон — «стекло» как у соседей: полупрозрачный белый поверх blur'а,
+// поэтому цвет фона альбома/плейлиста просвечивает и подкрашивает кнопку
+// (на зелёном альбоме соседи зеленоватые — и молния такой же станет).
+// margin-left:8px — чуть правее предыдущей кнопки ряда.
 const STYLE = `
 .${BTN_CLASS}.${BTN_CLASS}{
   box-sizing:border-box;
@@ -39,21 +42,24 @@ const STYLE = `
   width:40px;
   height:40px;
   min-width:40px;
+  margin-left:8px;
   padding:0;
   border:0;
   border-radius:50%;
-  background:rgba(42,42,42,.85);
+  background:rgba(255,255,255,.08);
+  -webkit-backdrop-filter:saturate(1.8) blur(15px);
+  backdrop-filter:saturate(1.8) blur(15px);
   color:#e6e6e6;
   cursor:pointer;
   transition:background .15s ease,color .15s ease,opacity .15s ease;
   -webkit-tap-highlight-color:transparent;
 }
-.${BTN_CLASS}.${BTN_CLASS}:hover{background:rgba(58,58,58,.92);color:#fff}
-.${BTN_CLASS}.${BTN_CLASS}:active{background:rgba(30,30,30,.9)}
+.${BTN_CLASS}.${BTN_CLASS}:hover{background:rgba(255,255,255,.16);color:#fff}
+.${BTN_CLASS}.${BTN_CLASS}:active{background:rgba(255,255,255,.04)}
 .${BTN_CLASS}.${BTN_CLASS}:focus-visible{outline:2px solid rgba(255,255,255,.55);outline-offset:2px}
 .${BTN_CLASS} svg{width:22px;height:22px;display:block;pointer-events:none}
 .${BTN_CLASS}[disabled]{opacity:.55;cursor:default}
-.${BTN_CLASS}.${BTN_CLASS}[disabled]:hover{background:rgba(42,42,42,.85);color:#e6e6e6}
+.${BTN_CLASS}.${BTN_CLASS}[disabled]:hover{background:rgba(255,255,255,.08);color:#e6e6e6}
 @media (prefers-reduced-motion: reduce){
   .${BTN_CLASS}{transition:none!important}
 }
@@ -221,7 +227,13 @@ export function createPlaylistHeader(options) {
 
   function injectStyle() {
     if (!doc.documentElement) return;
-    if (doc.getElementById('ymu-hbolt-style')) return;
+    const existing = doc.getElementById('ymu-hbolt-style');
+    if (existing) {
+      // Страница не перезагружается при обновлении бандла: старый тег стиля
+      // переживает реинжект, поэтому обновляем его текст на месте.
+      if (existing.textContent !== STYLE) existing.textContent = STYLE;
+      return;
+    }
     const style = doc.createElement('style');
     style.id = 'ymu-hbolt-style';
     style.textContent = STYLE;
