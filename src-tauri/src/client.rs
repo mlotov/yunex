@@ -132,17 +132,21 @@ fn http_get(port: u16, path: &str, timeout: Duration) -> Option<Vec<u8>> {
 
     let mut raw = Vec::with_capacity(16 * 1024);
     let mut buffer = [0u8; 8192];
+    let mut eof = false;
     // Общий предохранитель: сервер может игнорировать Connection: close.
     let deadline = Instant::now() + timeout.max(Duration::from_millis(300)) * 4;
     loop {
         match stream.read(&mut buffer) {
-            Ok(0) => break,
+            Ok(0) => {
+                eof = true;
+                break;
+            }
             Ok(read) => {
                 raw.extend_from_slice(&buffer[..read]);
                 if raw.len() > 4 * 1024 * 1024 {
                     break;
                 }
-                if let Some(done) = response_body(&raw) {
+                if let Some(done) = response_body(&raw, false) {
                     return Some(done);
                 }
             }
@@ -152,11 +156,13 @@ fn http_get(port: u16, path: &str, timeout: Duration) -> Option<Vec<u8>> {
             break;
         }
     }
-    response_body(&raw)
+    response_body(&raw, eof)
 }
 
-/// Достаёт тело ответа, если оно получено целиком.
-fn response_body(raw: &[u8]) -> Option<Vec<u8>> {
+/// Достаёт тело ответа, если оно получено целиком. `eof` — соединение
+/// закрыто сервером (Ok(0)): без Content-Length и не chunked тело полное
+/// только тогда; раньше частичное тело отдавалось по первому чтению.
+fn response_body(raw: &[u8], eof: bool) -> Option<Vec<u8>> {
     let split = find_subsequence(raw, b"\r\n\r\n")?;
     let headers = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     if !headers.starts_with("http/") || !headers.contains(" 200 ") {
@@ -175,11 +181,11 @@ fn response_body(raw: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
     }
-    // Без длины: доверяем только закрытию соединения (Ok(0) выше).
-    if body.is_empty() {
-        None
-    } else {
+    // Без длины тело доверяем только закрытию соединения (eof из Ok(0)).
+    if eof && !body.is_empty() {
         Some(body.to_vec())
+    } else {
+        None
     }
 }
 
@@ -727,4 +733,33 @@ pub fn find_attachable_port(data_dir: &Path) -> Option<Found> {
 fn probe_page(port: u16) -> Option<Value> {
     let list = json_list(port, 250)?;
     page_target(&list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::response_body;
+
+    #[test]
+    fn response_body_without_length_requires_eof() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[{\"a\":1}]";
+        assert_eq!(response_body(raw, false), None, "частичное тело ещё не готово");
+        assert_eq!(
+            response_body(raw, true).map(|b| String::from_utf8_lossy(&b).into_owned()),
+            Some("[{\"a\":1}]".to_string())
+        );
+    }
+
+    #[test]
+    fn response_body_with_length_truncates_to_declared() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef";
+        assert_eq!(response_body(raw, false), Some(b"abc".to_vec()));
+    }
+
+    #[test]
+    fn response_body_chunked_requires_final_chunk() {
+        let partial = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
+        assert_eq!(response_body(partial, true), None);
+        let full = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(response_body(full, false), Some(b"abc".to_vec()));
+    }
 }

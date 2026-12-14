@@ -34,6 +34,8 @@ pub struct Status {
     pub mirrors: bool,
     pub badges: bool,
     pub enabled: bool,
+    /// Исключения антицензуры со страницы (только количество, без содержимого).
+    pub excluded_count: u32,
     pub running: bool,
 }
 
@@ -75,6 +77,12 @@ pub struct Manager {
     last_alive_ms: u64,
     mirrors: bool,
     badges: bool,
+    /// Антицензура страницы (`settings.enabled` в localStorage клиента):
+    /// синкается из состояния страницы, как mirrors/badges. Раньше здесь
+    /// читался SettingsStore приложения, который такого ключа не знает, —
+    /// статус всегда был включён.
+    enabled: bool,
+    excluded_count: u32,
     playlist_kind: String,
 }
 
@@ -83,10 +91,11 @@ pub fn spawn(
     settings: Arc<Mutex<SettingsStore>>,
     status: Arc<Mutex<Status>>,
     hb_port: u16,
+    hb_token: String,
 ) -> Sender<Command> {
     let (tx, rx) = std::sync::mpsc::channel::<Command>();
     std::thread::spawn(move || {
-        let mut manager = Manager::new(app, settings, status, hb_port);
+        let mut manager = Manager::new(app, settings, status, hb_port, hb_token);
         manager.run(rx);
     });
     tx
@@ -98,6 +107,7 @@ impl Manager {
         settings: Arc<Mutex<SettingsStore>>,
         status: Arc<Mutex<Status>>,
         hb_port: u16,
+        hb_token: String,
     ) -> Self {
         let bundle = crate::bundle::build();
         let status_state = lock(&status).state.clone();
@@ -105,7 +115,7 @@ impl Manager {
             app,
             settings,
             status,
-            injector: Injector::new(bundle, hb_port),
+            injector: Injector::new(bundle, hb_port, hb_token),
             data_dir: crate::settings::data_dir(),
             exe: None,
             port: 0,
@@ -127,6 +137,8 @@ impl Manager {
             last_alive_ms: 0,
             mirrors: false,
             badges: true,
+            enabled: true,
+            excluded_count: 0,
             playlist_kind: String::new(),
         }
     }
@@ -182,18 +194,21 @@ impl Manager {
     }
 
     /// Выход: убираем UI/патчи из страницы, снимаем инжект и закрываем приложение.
+    /// Основная чистка живёт в JS `Y.unmount` (таймеры, патчи плеера, маркеры);
+    /// выражение ниже — только она плюс страховочная зачистка DOM на случай
+    /// старой сборки в странице без unmount.
     fn shutdown(&mut self) {
         let expr = "(function(){try{\
             var Y=window.__YMU;\
             if(Y&&Y.unmount)Y.unmount();\
-            if(Y&&Y.censor&&Y.censor.stop)Y.censor.stop();\
             document.querySelectorAll('[data-ymu],[data-ymu-track]').forEach(function(n){n.removeAttribute('data-ymu');n.removeAttribute('data-ymu-track');});\
             document.querySelectorAll('.ymu-cbadge').forEach(function(n){n.remove();});\
             var h=document.getElementById('ymu-host'); if(h) h.remove();\
             var s=document.getElementById('ymu-style'); if(s) s.remove();\
             var c=document.getElementById('ymu-censor-style'); if(c) c.remove();\
-            delete window.__YMU;\
-            return true;\
+            if(window.__YMU)delete window.__YMU;\
+            delete window.__YMU_BUNDLE__;\
+            return !window.__YMU;\
         }catch(e){return false;}})()";
         match self.injector.evaluate(expr, false) {
             // Выражение возвращает true только если дошло до конца: false
@@ -260,7 +275,8 @@ impl Manager {
             playlist_kind: self.playlist_kind.clone(),
             mirrors: self.mirrors,
             badges: self.badges,
-            enabled: lock(&self.settings).get("enabled").unwrap_or(true),
+            enabled: self.enabled,
+            excluded_count: self.excluded_count,
             running: self
                 .exe
                 .as_ref()
@@ -510,6 +526,8 @@ impl Manager {
                 self.mirrors = value;
             } else if key == "badges" {
                 self.badges = value;
+            } else if key == "enabled" {
+                self.enabled = value;
             }
             self.log(&format!("page setting saved locally (disconnected): {}={}", key, value));
             self.notify_status();
@@ -528,6 +546,8 @@ impl Manager {
                     self.mirrors = value;
                 } else if key == "badges" {
                     self.badges = value;
+                } else if key == "enabled" {
+                    self.enabled = value;
                 }
                 self.notify_status();
             }
@@ -626,6 +646,12 @@ impl Manager {
             }
             if let Some(badges) = settings.get("badges").and_then(|v| v.as_bool()) {
                 self.badges = badges;
+            }
+            if let Some(enabled) = settings.get("enabled").and_then(|v| v.as_bool()) {
+                self.enabled = enabled;
+            }
+            if let Some(count) = settings.get("excludedCount").and_then(|v| v.as_u64()) {
+                self.excluded_count = count.min(u32::MAX as u64) as u32;
             }
         }
         if let Some(playlist) = state.get("playlist") {

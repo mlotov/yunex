@@ -175,12 +175,17 @@ export function createFast(options) {
             /* тело уже закрыто */
           }
         }
-      } else {
+      } else if (length > 0) {
+        // Без reader читаем тело только при известной длине в пределах
+        // отрезка (выше она уже отсечена): неизвестная длина при чанкованной
+        // раздаче могла бы скачать файл целиком.
         try {
           await res.arrayBuffer();
         } catch {
           /* отрезок не нужен целиком */
         }
+      } else {
+        ctrl.abort();
       }
       if (res.status === 206 || res.status === 200) {
         warmed.set(url, now() + PREWARM_TTL);
@@ -228,6 +233,48 @@ export function createFast(options) {
     warmed.clear();
   }
 
+  /**
+   * Проверка живости источника без чтения тела: Range-запрос на 2 байта.
+   * Возвращает true/false только при определённом ответе (404/410 — мёртв;
+   * 200/206 с аудио — жив), при сетевых проблемах и прочих статусах — null:
+   * временный сбой сети не должен помечать запись недоступной.
+   * @param {string} raw
+   */
+  async function alive(raw) {
+    if (typeof raw !== 'string' || !RAW.test(raw)) return null;
+    let url;
+    try {
+      url = await resolve(raw);
+    } catch {
+      return null;
+    }
+    if (!url) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Range: 'bytes=0-1' },
+        signal: ctrl.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      });
+      ctrl.abort();
+      if (res.status === 404 || res.status === 410) return false;
+      if (res.status === 200 || res.status === 206) {
+        const type = String(res.headers?.get?.('content-type') || '').toLowerCase();
+        const audio =
+          !type || type.startsWith('audio/') || type.startsWith('application/octet-stream');
+        return audio;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function status() {
     return {
       enabled: mirrorsEnabled(),
@@ -238,5 +285,5 @@ export function createFast(options) {
     };
   }
 
-  return { resolve, warm, prewarm, status, invalidate };
+  return { resolve, warm, prewarm, alive, status, invalidate };
 }

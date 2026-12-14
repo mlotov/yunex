@@ -45,6 +45,9 @@ pub const RELEASES_URL: &str = "https://github.com/mlotov/yunex/releases";
 /// Журнал принятых сообщений о цензуре (JSONL, по одному сообщению в строке).
 pub const REPORT_LOG_FILE: &str = "censor-reports.jsonl";
 
+/// Журнал сообщений о битых записях: «не играет» / «не та запись».
+pub const BROKEN_REPORT_LOG_FILE: &str = "broken-reports.jsonl";
+
 /// Публичная Google-форма «Цензура нашлась» — единственный внешний канал
 /// доставки сообщений о цензуре разработчику Yunex. Entry id соответствуют
 /// форме по порядку полей: Трек, Исполнитель, ID, Ссылка, Страница.

@@ -192,3 +192,43 @@ test('searchIndex и buildSearchIndex дают одинаковый порядо
   );
   assert.equal(direct[0].id, '1');
 });
+
+test('транслитерация: латиница находит кириллицу и наоборот', () => {
+  assert.equal(C.translitToCyr('Miyagi & Andy Panda'), 'мияги анды панда');
+  assert.equal(C.translitToCyr('elka'), 'елка');
+  assert.equal(C.translitToCyr('shchuka'), 'щука');
+  assert.equal(C.translitToLat('Мияги'), 'miyagi');
+  assert.equal(C.translitToLat('Ёлка'), 'elka');
+  assert.equal(C.translitToLat('щука'), 'shchuka');
+
+  const records = [
+    { id: '10', title: 'Мияги', artists: 'Мияги', synthetic: false },
+    { id: '11', title: 'Miyagi', artists: 'Andy Panda', synthetic: false },
+    { id: '12', title: 'Другое', artists: 'Кто-то', synthetic: false },
+  ];
+  const byLatin = C.searchIndex(records, 'miyagi').map((r) => r.id);
+  assert.ok(byLatin.includes('10'), 'латинский запрос находит кириллическую запись');
+  assert.ok(byLatin.includes('11'));
+  const byCyr = C.searchIndex(records, 'мияги').map((r) => r.id);
+  assert.ok(byCyr.includes('11'), 'кириллический запрос находит латинскую запись');
+  assert.ok(byCyr.includes('10'));
+});
+
+test('поиск: опечатки находятся, но точное совпадение выше нечёткого', () => {
+  const records = [
+    { id: '20', title: 'Miyagi', artists: 'Andy Panda', synthetic: false },
+    { id: '21', title: 'Miyago', artists: 'Andy Panda', synthetic: false },
+    { id: '22', title: 'Совсем другое', artists: 'Andy Panda', synthetic: false },
+  ];
+  // Одна замена в терме длиной >= 4 — нечёткое совпадение.
+  const fuzzy = C.searchIndex(records, 'miyagi').map((r) => r.id);
+  assert.equal(fuzzy[0], '20', 'точное совпадение первым');
+  // Две замены в длинном терме (>= 7): «pandaa» ~ «panda» (1) и «andy» — точный второй терм.
+  const fuzzy2 = C.searchIndex(records, 'miyago pandaa').map((r) => r.id);
+  assert.ok(fuzzy2.length >= 1, 'нечёткий запрос из двух термов находит записи');
+  // Короткие термы (< 4) нечётко не матчим: «энд» не должна находить «Andy»-записи по опечатке.
+  const short = C.searchIndex(records, 'miy').map((r) => r.id);
+  assert.deepEqual(short, ['20', '21'], 'подстрока для коротких термов работает как раньше');
+  // Полностью чужой терм не находит ничего, даже нечётко.
+  assert.equal(C.searchIndex(records, 'zzzzqq').length, 0);
+});

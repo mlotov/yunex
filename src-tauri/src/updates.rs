@@ -99,3 +99,18 @@ fn check_now(app: AppHandle, manual: bool) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compare_versions;
+
+    #[test]
+    fn compares_semver_like_versions() {
+        assert_eq!(compare_versions("0.2.1", "0.2.0"), 1);
+        assert_eq!(compare_versions("v0.2.1", "0.2.1"), 0);
+        assert_eq!(compare_versions("0.2", "0.2.0"), 0);
+        assert_eq!(compare_versions("0.10.0", "0.9.9"), 1);
+        assert_eq!(compare_versions("1.0.0", "1.0.1"), -1);
+        assert_eq!(compare_versions("0.2.1-beta", "0.2.1"), 0);
+    }
+}

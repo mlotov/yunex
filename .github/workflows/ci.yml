@@ -12,9 +12,9 @@ jobs:
   check:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -43,9 +43,9 @@ jobs:
   tauri:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -62,9 +62,10 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Сборка Tauri
+      - name: Тесты и сборка Tauri
         working-directory: src-tauri
-        run: cargo build --release
+        shell: pwsh
+        run: cargo test; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo build --release
 
       - name: Контроль размера (не больше 12 МБ)
         shell: pwsh
@@ -75,7 +76,7 @@ jobs:
           "{0:N2} МБ" -f $mb
           if ($mb -gt 12) { throw "Размер $([math]::Round($mb,2)) МБ превышает лимит 12 МБ" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: yunex-tauri
           path: src-tauri/target/release/yunex.exe

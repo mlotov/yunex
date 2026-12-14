@@ -103,3 +103,38 @@ test('invalidate сбрасывает прогретый отрезок', async 
   assert.equal(await fast.prewarm(RAW_URL), true);
   assert.equal(calls.length, 2);
 });
+
+test('alive: 404 — мёртв, аудио-ответ — жив, прочее — неизвестно', async () => {
+  const mk = (fetchImpl) =>
+    createFast({
+      settings: { all: () => ({ mirrors: false }) },
+      fetchImpl,
+    });
+  const ok206 = mk(async () => fakeResponse());
+  assert.equal(await ok206.alive(RAW_URL), true);
+
+  const dead404 = mk(async () => fakeResponse({ status: 404 }));
+  assert.equal(await dead404.alive(RAW_URL), false);
+
+  const gone410 = mk(async () => fakeResponse({ status: 410 }));
+  assert.equal(await gone410.alive(RAW_URL), false);
+
+  const server500 = mk(async () => fakeResponse({ status: 500 }));
+  assert.equal(await server500.alive(RAW_URL), null, '500 — временный сбой, не «мёртв»');
+
+  const html200 = mk(async () =>
+    fakeResponse({
+      status: 200,
+      headers: { get: () => 'text/html' },
+    }),
+  );
+  assert.equal(await html200.alive(RAW_URL), false, 'не-аудио — не та запись');
+
+  const network = mk(async () => {
+    throw new Error('offline');
+  });
+  assert.equal(await network.alive(RAW_URL), null);
+
+  const foreign = mk(async () => fakeResponse());
+  assert.equal(await foreign.alive('https://evil.example/x.mp3'), null);
+});

@@ -6,7 +6,10 @@
  */
 import styles from './styles.css';
 import { glyph, iconButton, logo, el } from './dom.js';
+import { formatTime, formatDuration, compactCount, dateText, highlightMatches } from './format.js';
 import { createDrag } from './drag.js';
+import { audioUrl } from '../vendor/core.js';
+import { downloadFileName } from '../library.js';
 
 const MAX_QUERY = 160;
 const PAGE_SIZE = 50;
@@ -43,6 +46,19 @@ export function installUi(Y) {
   let unmounted = false;
   let headKey = '';
   let unbindKeys = null;
+  let unbindGlobals = null;
+  let offPlaylist = null;
+  /* Источники, подтверждённо мёртвые в этой сессии (404 при Range-пробе):
+   * строки помечаются «недоступен» и исключаются из очереди панели. */
+  const deadIds = new Set();
+  const aliveChecked = new Set();
+  let downloadAbort = null;
+  let activeTab = 'all';
+  let rowMenuFor = '';
+  /* Кнопка «Удалить» весь плейлист в настройках: двухшаговое подтверждение */
+  let plDeleteArmed = false;
+  let plDeleteTimer = 0;
+  let plDeleteBusy = false;
 
   const clean = (v) =>
     String(v ?? '')
@@ -93,83 +109,13 @@ export function installUi(Y) {
     );
   }
 
-  function formatTime(s) {
-    s = Number(s);
-    s = Number.isFinite(s) ? Math.max(0, Math.floor(s)) : 0;
-    return s >= 3600
-      ? Math.floor(s / 3600) +
-          ':' +
-          String(Math.floor(s / 60) % 60).padStart(2, '0') +
-          ':' +
-          String(s % 60).padStart(2, '0')
-      : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
-  }
-
-  function duration(ms) {
-    const sec = Math.floor(Number(ms) / 1000);
-    return Number.isFinite(sec) && sec > 0 && sec < 36000 ? formatTime(sec) : '';
-  }
-
-  function compactCount(n) {
-    if (n < 1000) return String(n);
-    const k = n / 1000;
-    return (k >= 10 ? Math.round(k) : Math.round(k * 10) / 10) + 'k';
-  }
-
-  function dateText(ts) {
-    if (!ts) return '—';
-    try {
-      return new Date(Number(ts)).toLocaleString('ru-RU', {
-        day: '2-digit',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return '—';
-    }
-  }
-
-  /** Подсветка совпадений без innerHTML: текст остаётся текстом. */
-  function highlight(text, query) {
-    const span = el('span');
-    const source = String(text ?? '');
-    const terms = String(query || '')
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (!terms.length) {
-      span.textContent = source;
-      return span;
-    }
-    const lower = source.toLowerCase();
-    const ranges = [];
-    for (const term of terms) {
-      let at = 0;
-      while (at < lower.length && ranges.length < 40) {
-        const found = lower.indexOf(term, at);
-        if (found < 0) break;
-        ranges.push([found, found + term.length]);
-        at = found + term.length;
-      }
-    }
-    if (!ranges.length) {
-      span.textContent = source;
-      return span;
-    }
-    ranges.sort((a, b) => a[0] - b[0]);
-    let pos = 0;
-    for (const [start, end] of ranges) {
-      if (start < pos) continue;
-      if (start > pos) span.append(document.createTextNode(source.slice(pos, start)));
-      const mark = el('mark');
-      mark.textContent = source.slice(start, end);
-      span.append(mark);
-      pos = end;
-    }
-    if (pos < source.length) span.append(document.createTextNode(source.slice(pos)));
-    return span;
-  }
+  // Форматтеры и подсветка живут в format.js (покрыты юнит-тестами);
+  // здесь только адаптер к DOM страницы.
+  const highlight = (text, query) =>
+    highlightMatches(text, query, {
+      createElement: (tag) => document.createElement(tag),
+      createTextNode: (t) => document.createTextNode(t),
+    });
 
   /* ── состояние и заголовок ──────────────────────────────── */
 
@@ -238,14 +184,39 @@ export function installUi(Y) {
       : 'Yunex · клик — открыть, потяни — переместить';
   }
 
-  function showToast(text, error = false) {
+  function showToast(text, error = false, action = null) {
     if (!ui?.toast) return;
     clearTimeout(toastTimer);
     ui.toastText.textContent = text;
     ui.toast.classList.toggle('error', error);
     ui.toast.querySelector('.toast-icon').textContent = error ? '!' : '✓';
+    if (ui.toastAction) {
+      if (action) {
+        ui.toastAction.hidden = false;
+        ui.toastAction.textContent = action.label || 'Действие';
+        ui.toastAction.onclick = () => {
+          hideToast();
+          try {
+            action.onClick?.();
+          } catch {
+            /* действие тоста не должно ломать панель */
+          }
+        };
+      } else {
+        ui.toastAction.hidden = true;
+        ui.toastAction.onclick = null;
+      }
+    }
     ui.toast.classList.remove('hidden');
-    toastTimer = setTimeout(() => ui?.toast.classList.add('hidden'), error ? 7000 : 4500);
+    toastTimer = setTimeout(
+      () => ui?.toast.classList.add('hidden'),
+      action ? 6000 : error ? 7000 : 4500,
+    );
+  }
+
+  function hideToast() {
+    clearTimeout(toastTimer);
+    if (ui?.toast) ui.toast.classList.add('hidden');
   }
 
   function showEmpty(
@@ -332,6 +303,30 @@ export function installUi(Y) {
   function updateControls() {
     if (!ui) return;
     const s = nativeState();
+    // Штатный плеер ушёл на другой трек (запуск из UI ЯМ / «Моей волны» или
+    // автопереход очереди): currentId панели устарел, иначе строка светится
+    // «играет» дальше, а seek/время следуют за чужим треком. Сравнение по ID
+    // безопасно и для synthetic: native.play кладёт в meta тот же record.id.
+    if (s && currentId && isId(s.id) && String(s.id) !== String(currentId)) {
+      const nid = String(s.id);
+      if (playingRow) setRow(playingRow, false, false);
+      playingRow = null;
+      const btn = ui.list
+        ? [...ui.list.querySelectorAll('.play')].find((b) => b.dataset.trackId === nid)
+        : null;
+      if (btn) {
+        // Трек из результатов панели (ручной запуск в ЯМ или автопереход
+        // очереди) — переносим «играет» на него.
+        currentId = nid;
+        markActive(btn);
+        selectPlayer(true);
+      } else {
+        // Чужой трек: снимаем «играет» с панели, плеер не трогаем
+        // (resetPlayer без pause — в отличие от stopAudio).
+        currentId = '';
+        selectPlayer(false);
+      }
+    }
     const available = Boolean(enabled && s && currentId);
     const playing = Boolean(available && s.playing);
     ui.playerControls.hidden = !available;
@@ -371,6 +366,18 @@ export function installUi(Y) {
           ? 'Сейчас играет восстановленная версия. Нажмите, чтобы вернуть оригинал.'
           : 'Сейчас играет оригинал. Нажмите, чтобы вернуть восстановленную версию.';
       }
+    }
+    // Кнопки «Не та запись»/«Не играет» для текущего трека панели.
+    if (ui.nowBroken) {
+      let showBroken = false;
+      if (currentId) {
+        try {
+          showBroken = Y.catalog?.has?.(currentId) === true;
+        } catch {
+          showBroken = false;
+        }
+      }
+      ui.nowBroken.hidden = !showBroken;
     }
   }
 
@@ -458,13 +465,52 @@ export function installUi(Y) {
       .catch(() => {});
   }
 
+  function markRowDead(row, tag) {
+    if (row) row.classList.add('unavailable');
+    if (tag) {
+      tag.textContent = 'недоступен';
+      tag.classList.add('dead');
+      tag.title = 'Источник не отвечает (404): запись недоступна, можно сообщить кнопкой ⋯';
+    }
+  }
+
+  /**
+   * Подтверждённая проверка живости источника строки. Помечаем «недоступен»
+   * только при определённом ответе пробы (fast.alive === false); сетевые
+   * сбои и таймауты запись не порочат.
+   */
+  function checkRecordAlive(record, row, tag) {
+    const id = String(record?.id || '');
+    if (!id || deadIds.has(id) || aliveChecked.has(id)) return;
+    if (typeof Y.fast?.alive !== 'function' || typeof Y.catalog?.url !== 'function') return;
+    // Отмечаем проверенным только после получения адреса: транзиентный
+    // null от каталога не должен навсегда отключать перепроверку записи.
+    Promise.resolve()
+      .then(() => Y.catalog.url(id))
+      .then(async (url) => {
+        if (!url) return;
+        aliveChecked.add(id);
+        const ok = await Y.fast.alive(url);
+        if (ok === false) {
+          deadIds.add(id);
+          markRowDead(row, tag);
+        }
+      })
+      .catch(() => {});
+  }
+
   async function play(record, button) {
     if (!enabled || !isId(record.id)) return;
     if (currentId === record.id) {
       await toggleAudio();
       return;
     }
-    const list = lastResults.length ? lastResults : [record];
+    // Подтверждённо мёртвые записи в очередь не попадают (явный клик по
+    // самой записи — попадает: пользователь мог захотеть проверить).
+    const playable = (lastResults.length ? lastResults : [record]).filter(
+      (x) => String(x.id) === String(record.id) || !deadIds.has(String(x.id)),
+    );
+    const list = playable.length ? playable : [record];
     let index = list.findIndex((x) => String(x.id) === String(record.id));
     if (index < 0) index = 0;
     stopAudio();
@@ -480,6 +526,12 @@ export function installUi(Y) {
     if (!r || !r.ok) {
       stopAudio('', true);
       setPlayStatus(r?.error || 'Не удалось запустить трек.', true);
+      showToast(r?.error || 'Не удалось запустить трек — запись битая?', true, {
+        label: 'Сообщить',
+        onClick: () => {
+          void Y.report?.submitBroken?.('unplayable', record);
+        },
+      });
       return;
     }
     // Следующий трек очереди греем заранее: переход между треками без ожидания.
@@ -490,89 +542,6 @@ export function installUi(Y) {
   }
 
   /* ── результаты ─────────────────────────────────────────── */
-
-  let batchBusy = false;
-
-  /** ID трека из ссылки страницы (…/track/123…, ?trackId=123…). */
-  function idFromAnchor(a) {
-    const href = a?.getAttribute?.('href') || a?.href || '';
-    const m =
-      String(href).match(/\/track\/(\d{1,20})(?:[/?&#]|$)/) ||
-      String(href).match(/[?&](?:trackId|track-id|track_id)=(\d{1,20})/);
-    return m && isId(m[1]) ? m[1] : '';
-  }
-
-  /** Все треки страницы, которые есть в восстановленной базе, без дублей. */
-  function collectPageTrackIds() {
-    const seen = new Set();
-    const out = [];
-    const anchors = document.querySelectorAll(
-      'a[href*="/track/"], a[href*="trackId="], a[href*="track-id="], a[href*="track_id="]',
-    );
-    for (const a of anchors) {
-      const id = idFromAnchor(a);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      let inCatalog = false;
-      try {
-        inCatalog = Y.catalog?.has?.(id) === true;
-      } catch {
-        /* каталог недоступен */
-      }
-      if (inCatalog) out.push(id);
-    }
-    return out;
-  }
-
-  async function addAllPageTracks(button) {
-    if (batchBusy) return;
-    if (!Y.playlist?.addTrack) {
-      showToast('Плейлист доступен только в приложении Yunex', true);
-      return;
-    }
-    const ids = collectPageTrackIds();
-    if (!ids.length) {
-      showToast('На странице нет треков из базы Yunex', true);
-      return;
-    }
-    batchBusy = true;
-    button.disabled = true;
-    const label = button.textContent;
-    let ok = 0;
-    let dup = 0;
-    let fail = 0;
-    try {
-      for (let i = 0; i < ids.length; i++) {
-        if (unmounted) break;
-        button.textContent = 'Добавляем ' + (i + 1) + '/' + ids.length + '…';
-        const id = ids[i];
-        if (Y.playlist.has?.(id) === true) {
-          dup++;
-          continue;
-        }
-        try {
-          const r = await Y.playlist.addTrack({ id });
-          if (r?.ok && r.duplicate) dup++;
-          else if (r?.ok) ok++;
-          else fail++;
-        } catch {
-          fail++;
-        }
-      }
-    } finally {
-      batchBusy = false;
-      button.disabled = false;
-      button.textContent = label;
-    }
-    Y.censor?.refresh?.();
-    updateHead();
-    syncSettings();
-    refreshResultBadges();
-    showToast(
-      'Добавлено: ' + ok + ' · уже в плейлисте: ' + dup + ' · ошибок: ' + fail,
-      fail > 0 && !ok && !dup,
-    );
-  }
 
   function isSyntheticId(id) {
     return /^6000000\d{8}$/.test(String(id || ''));
@@ -667,15 +636,28 @@ export function installUi(Y) {
       showToast('Плейлист доступен только в приложении Yunex', true);
       return;
     }
-    if (button.dataset.state === 'busy' || button.dataset.state === 'added') return;
+    if (button.dataset.state === 'busy') return;
+    // ✓ кликабельна: повторный клик убирает трек из плейлиста.
+    if (button.dataset.state === 'added' || Y.playlist?.has?.(record.id) === true) {
+      await removeFromRow(record, button);
+      return;
+    }
     button.dataset.state = 'busy';
     button.textContent = '◌';
     const result = await Y.playlist.addTrack(record);
     if (result?.ok) {
       button.dataset.state = 'added';
       button.textContent = '✓';
-      button.title = 'Уже в Yunex Uncensored';
-      showToast(result.duplicate ? 'Трек уже в Yunex Uncensored' : 'Добавлено в Yunex Uncensored');
+      button.title = 'В Yunex Uncensored — нажмите, чтобы убрать';
+      button.setAttribute('aria-label', 'Убрать «' + record.title + '» из Yunex Uncensored');
+      if (result.duplicate) {
+        showToast('Трек уже в Yunex Uncensored');
+      } else {
+        showToast('Добавлено в Yunex Uncensored', false, {
+          label: 'Отменить',
+          onClick: () => removeFromRow(record, button, { quiet: true }),
+        });
+      }
     } else {
       button.dataset.state = 'error';
       button.textContent = '+';
@@ -685,6 +667,50 @@ export function installUi(Y) {
     Y.censor?.refresh?.();
     updateHead();
     syncSettings();
+  }
+
+  /** Убирает трек из Yunex Uncensored кнопкой ✓ в строке результата. */
+  async function removeFromRow(record, button, opts = {}) {
+    if (typeof Y.playlist?.removeTrack !== 'function') {
+      showToast('Удаление из плейлиста недоступно в этой версии', true);
+      return;
+    }
+    if (button && button.dataset.state === 'busy') return;
+    if (button) {
+      button.dataset.state = 'busy';
+      button.textContent = '◌';
+    }
+    const result = await Y.playlist.removeTrack({ id: record.id });
+    if (result?.ok) {
+      if (button) {
+        button.dataset.state = 'idle';
+        button.textContent = '+';
+        button.title = 'Добавить в Yunex Uncensored';
+        button.setAttribute('aria-label', 'Добавить «' + record.title + '» в Yunex Uncensored');
+      }
+      if (!opts.quiet) {
+        showToast(
+          result.alreadyRemoved
+            ? 'Трек уже убран из Yunex Uncensored'
+            : 'Убрано из Yunex Uncensored',
+          false,
+          {
+            label: 'Вернуть',
+            onClick: () => addFromRow(record, button),
+          },
+        );
+      }
+    } else {
+      if (button) {
+        button.dataset.state = 'error';
+        button.textContent = '+';
+      }
+      showToast(result?.error || 'Не удалось убрать трек', true);
+    }
+    Y.censor?.refresh?.();
+    updateHead();
+    syncSettings();
+    refreshResultBadges();
   }
 
   /** Статус «добавлено» в результатах поиска всегда сверяем с плейлистом. */
@@ -698,8 +724,11 @@ export function installUi(Y) {
         if (button.dataset.state === 'added') continue;
         button.dataset.state = 'added';
         button.textContent = '✓';
-        button.title = 'Уже в Yunex Uncensored';
-        button.setAttribute('aria-label', 'Уже в Yunex Uncensored');
+        button.title = 'В Yunex Uncensored — нажмите, чтобы убрать';
+        button.setAttribute(
+          'aria-label',
+          'Убрать «' + (button.dataset.trackTitle || 'трек') + '» из Yunex Uncensored',
+        );
       } else if (button.dataset.state === 'added' || !button.dataset.state) {
         button.dataset.state = 'idle';
         button.textContent = '+';
@@ -710,8 +739,210 @@ export function installUi(Y) {
     }
   }
 
+  /* ── меню строки и скачивание ───────────────────────────── */
+
+  function closeRowMenu() {
+    if (ui?.rowMenu) ui.rowMenu.hidden = true;
+    rowMenuFor = '';
+  }
+
+  function refreshPinButtons() {
+    if (!ui?.list) return;
+    for (const b of ui.list.querySelectorAll('.pin-row')) {
+      const pinned = Y.library?.isPinned?.(b.dataset.trackId) === true;
+      b.classList.toggle('pinned', pinned);
+      b.setAttribute('aria-pressed', String(pinned));
+      b.title = pinned ? 'Открепить с домашнего экрана' : 'Закрепить на домашнем экране';
+    }
+  }
+
+  /** Запись текущего трека панели для отчётов о битой записи. */
+  function currentRecordForReport() {
+    if (!currentId) return null;
+    const fromList = lastResults.find((x) => String(x.id) === String(currentId));
+    let rec;
+    try {
+      rec = Y.catalog?.record?.(currentId) || null;
+    } catch {
+      rec = null;
+    }
+    return { ...(fromList || {}), ...(rec || {}), id: String(currentId) };
+  }
+
+  function saveBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  /**
+   * Скачивание восстановленной записи по явному действию пользователя.
+   * Доступно только при включённом тогле «Скачивание» в настройках; адрес
+   * валидируется белым списком до выбора зеркала, файл целиком в памяти
+   * (лимит 120 МБ), при отмене ничего не сохраняется.
+   */
+  async function downloadRecord(record) {
+    if (downloadAbort) {
+      showToast('Скачивание уже идёт');
+      return;
+    }
+    let raw;
+    try {
+      raw = (await Y.catalog?.url?.(record.id)) || '';
+    } catch {
+      raw = '';
+    }
+    if (!raw || !audioUrl(raw)) {
+      showToast('Нет прямого адреса аудио для этого трека', true);
+      return;
+    }
+    let url;
+    try {
+      url = (await Y.fast?.resolve?.(raw)) || raw;
+    } catch {
+      url = raw;
+    }
+    const fileName = downloadFileName(record);
+    const ctrl = new AbortController();
+    downloadAbort = ctrl;
+    setPlayStatus('Скачивание: ' + fileName);
+    showToast('Скачивание: ' + fileName, false, {
+      label: 'Отменить загрузку',
+      onClick: () => ctrl.abort(),
+    });
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error('Сервер аудио ответил ' + res.status);
+      const total = Number(res.headers.get('content-length')) || 0;
+      if (total > 120 * 1024 * 1024) throw new Error('Файл слишком большой');
+      if (!res.body?.getReader) {
+        const blob = await res.blob();
+        if (blob.size > 120 * 1024 * 1024) throw new Error('Файл слишком большой');
+        saveBlob(blob, fileName);
+      } else {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let received = 0;
+        let lastPct = -1;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.length;
+          if (received > 120 * 1024 * 1024) throw new Error('Файл слишком большой');
+          if (total) {
+            const pct = Math.floor((received / total) * 100);
+            if (pct !== lastPct) {
+              lastPct = pct;
+              setPlayStatus('Скачивание: ' + pct + '%');
+            }
+          }
+        }
+        saveBlob(
+          new Blob(chunks, { type: res.headers.get('content-type') || 'audio/mpeg' }),
+          fileName,
+        );
+      }
+      showToast('Скачано: ' + fileName);
+      setPlayStatus('Скачивание завершено');
+    } catch (e) {
+      if (e?.name === 'AbortError') {
+        showToast('Скачивание отменено');
+        setPlayStatus('Скачивание отменено');
+      } else {
+        showToast('Не удалось скачать: ' + (e?.message || e), true);
+        setPlayStatus('Не удалось скачать запись', true);
+      }
+    } finally {
+      if (downloadAbort === ctrl) downloadAbort = null;
+    }
+  }
+
+  /** Контекстное меню строки результата: закреп, исключения, битые записи, скачивание. */
+  function openRowMenu(record, anchor) {
+    if (!ui?.rowMenu || !anchor) return;
+    const menu = ui.rowMenu;
+    menu.replaceChildren();
+    const item = (label, handler) => {
+      const b = el('button', 'row-menu-item', label);
+      b.type = 'button';
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeRowMenu();
+        try {
+          void handler();
+        } catch {
+          /* пункт меню не должен ломать панель */
+        }
+      });
+      menu.append(b);
+    };
+    const pinned = Y.library?.isPinned?.(record.id) === true;
+    item(pinned ? 'Открепить' : 'Закрепить', () => {
+      const now = Y.library?.togglePinned?.(record) === true;
+      showToast(now ? 'Трек закреплён на домашнем экране' : 'Трек откреплён');
+      refreshPinButtons();
+      if (!activeQuery) void search('', { force: true });
+    });
+    if (!record.synthetic && typeof Y.settings?.setTrackExcluded === 'function') {
+      const exTrack = Y.settings.isTrackExcluded?.(record.id) === true;
+      item(exTrack ? 'Снова подменять этот трек' : 'Не подменять этот трек', () => {
+        const now = Y.settings.setTrackExcluded(record.id, !exTrack);
+        showToast(
+          now ? 'Подмена выключена для этого трека' : 'Подмена снова включена для этого трека',
+        );
+      });
+      const firstArtist = String(record.artists || '')
+        .split(',')[0]
+        .trim();
+      if (firstArtist) {
+        const exArtist = Y.settings.isExcluded?.({ artists: firstArtist }) === true;
+        item(
+          exArtist
+            ? 'Снова подменять артиста «' + firstArtist + '»'
+            : 'Не подменять артиста «' + firstArtist + '»',
+          () => {
+            const now = Y.settings.setArtistExcluded(firstArtist, !exArtist);
+            showToast(
+              now
+                ? 'Подмена выключена для артиста «' + firstArtist + '»'
+                : 'Подмена снова включена для артиста «' + firstArtist + '»',
+            );
+          },
+        );
+      }
+    }
+    item('Не та запись', () => Y.report?.submitBroken?.('wrong', record));
+    item('Не играет', () => Y.report?.submitBroken?.('unplayable', record));
+    if (Y.settings?.all?.().downloads === true) {
+      item('Скачать', () => downloadRecord(record));
+    }
+    const r = anchor.getBoundingClientRect();
+    menu.hidden = false;
+    const mw = menu.offsetWidth || 220;
+    const mh = menu.offsetHeight || 180;
+    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - mw - 8)) + 'px';
+    let top = r.bottom + 4;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 4);
+    menu.style.top = top + 'px';
+    rowMenuFor = record.id;
+  }
+
   function appendResults(results) {
-    for (const item of results) {
+    const list = Array.isArray(results) ? results : [];
+    for (let idx = 0; idx < list.length; idx++) {
+      const item = list[idx];
       if (!item || !isId(item.id)) continue;
       const rec = {
         id: String(item.id),
@@ -743,7 +974,7 @@ export function installUi(Y) {
       name.title = rec.title;
       artist.title = rec.artists;
       track.append(name, artist);
-      const time = duration(rec.durationMs);
+      const time = formatDuration(rec.durationMs);
       const add = el('button', 'add-row', '+');
       add.type = 'button';
       add.dataset.trackId = rec.id;
@@ -753,15 +984,52 @@ export function installUi(Y) {
       if (Y.playlist?.has?.(rec.id)) {
         add.dataset.state = 'added';
         add.textContent = '✓';
+        add.title = 'В Yunex Uncensored — нажмите, чтобы убрать';
+        add.setAttribute('aria-label', 'Убрать «' + rec.title + '» из Yunex Uncensored');
       }
       add.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         addFromRow(rec, add);
       });
+      const pinnedNow = Y.library?.isPinned?.(rec.id) === true;
+      const pin = el('button', 'pin-row' + (pinnedNow ? ' pinned' : ''), '★');
+      pin.type = 'button';
+      pin.dataset.trackId = rec.id;
+      pin.setAttribute('aria-pressed', String(pinnedNow));
+      pin.title = pinnedNow ? 'Открепить с домашнего экрана' : 'Закрепить на домашнем экране';
+      pin.setAttribute(
+        'aria-label',
+        (pinnedNow ? 'Открепить «' : 'Закрепить «') + rec.title + '» на домашнем экране',
+      );
+      pin.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const now = Y.library?.togglePinned?.(rec) === true;
+        pin.classList.toggle('pinned', now);
+        pin.setAttribute('aria-pressed', String(now));
+        pin.title = now ? 'Открепить с домашнего экрана' : 'Закрепить на домашнем экране';
+        showToast(now ? 'Трек закреплён на домашнем экране' : 'Трек откреплён');
+        if (!activeQuery) void search('', { force: true });
+      });
+      const menuBtn = el('button', 'menu-row', '⋯');
+      menuBtn.type = 'button';
+      menuBtn.dataset.trackId = rec.id;
+      menuBtn.title = 'Ещё: исключить, сообщить о битой записи, скачать';
+      menuBtn.setAttribute('aria-label', 'Ещё действия для «' + rec.title + '»');
+      menuBtn.setAttribute('aria-haspopup', 'menu');
+      menuBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (rowMenuFor === rec.id && ui.rowMenu && !ui.rowMenu.hidden) closeRowMenu();
+        else openRowMenu(rec, menuBtn);
+      });
+      const actions = el('div', 'row-actions');
+      actions.append(pin, add, menuBtn);
       meta.append(tag);
       if (time) meta.append(el('span', 'duration', time));
-      meta.append(add);
+      meta.append(actions);
+      if (deadIds.has(rec.id)) markRowDead(row, tag);
       row.append(button, track, meta);
       lastResults.push(rec);
       ui.list.append(row);
@@ -772,13 +1040,18 @@ export function installUi(Y) {
       }
       button.addEventListener('click', () => play(rec, button));
       // Наведение/фокус греют соединение и начало файла: клик стартует без ожидания сети.
-      const warmRow = () => warmRecord(rec);
+      const warmRow = () => {
+        warmRecord(rec);
+        checkRecordAlive(rec, row, tag);
+      };
       row.addEventListener('pointerenter', warmRow);
       row.addEventListener('focusin', warmRow);
+      // Первые строки проверяем на живость сразу при рендере.
+      if (idx < 8) checkRecordAlive(rec, row, tag);
     }
     // Первые строки греем сразу при рендере: клик обычно следует раньше,
     // чем успевает отработать прогрев по наведению на медленной сети.
-    for (const rec of (Array.isArray(results) ? results : []).slice(0, 8)) warmRecord(rec);
+    for (const rec of list.slice(0, 8)) warmRecord(rec);
   }
 
   function renderResults(results) {
@@ -803,6 +1076,34 @@ export function installUi(Y) {
     if (left > 0) ui.more.textContent = 'Показать ещё ' + Math.min(PAGE_SIZE, left);
   }
 
+  /** Опции каталога: поиск всегда по всей базе, фильтров в панели нет. */
+  function searchOptions(offset) {
+    return { offset, limit: PAGE_SIZE };
+  }
+
+  /** Вкладка «Закреплённые»: локальный список, запрос фильтрует по названию/артисту/ID. */
+  function pinnedRecords(query) {
+    const pinned = Y.library?.pinned?.() || [];
+    const q = String(query || '')
+      .trim()
+      .toLowerCase();
+    if (!q) return pinned;
+    return pinned.filter((r) =>
+      (String(r.title || '') + ' ' + String(r.artists || '') + ' ' + String(r.id || ''))
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+
+  function setTab(tab) {
+    activeTab = tab === 'pinned' ? 'pinned' : 'all';
+    const all = activeTab === 'all';
+    ui?.tabAll?.classList.toggle('active', all);
+    ui?.tabPinned?.classList.toggle('active', !all);
+    ui?.tabAll?.setAttribute('aria-selected', String(all));
+    ui?.tabPinned?.setAttribute('aria-selected', String(!all));
+  }
+
   async function search(q, { automatic = false, force = false } = {}) {
     q = clean(q);
     if (!enabled || (!opened && !automatic)) return;
@@ -822,9 +1123,34 @@ export function installUi(Y) {
     lastResults = [];
     if (ui.more) ui.more.hidden = true;
     updateLauncher(0);
+    // Вкладка «Закреплённые»: только локальные ★-записи, без сети.
+    if (activeTab === 'pinned') {
+      const pinned = pinnedRecords(q);
+      showSkeleton(false);
+      resultTotal = pinned.length;
+      loadedCount = pinned.length;
+      if (pinned.length) {
+        renderResults(pinned);
+        setStatus(q ? 'Закреплённые по запросу' : 'Закреплённые');
+        showEmpty(false);
+      } else {
+        setStatus(q ? 'Среди закреплённых не найдено' : 'Нет закреплённых треков');
+        showEmpty(
+          true,
+          q ? 'Не найдено среди закреплённых' : 'Закреплённых пока нет',
+          q
+            ? 'Попробуй другой запрос или вкладку «Все».'
+            : 'Нажми ★ у трека в результатах — он появится здесь.',
+        );
+      }
+      updateLauncher(resultTotal);
+      updateMoreButton();
+      updateHead();
+      return;
+    }
     let r;
     try {
-      r = await Y.catalog.search(q, { offset: 0, limit: PAGE_SIZE });
+      r = await Y.catalog.search(q, searchOptions(0));
     } catch (e) {
       r = { ok: false, error: String(e?.message || e) };
     }
@@ -860,7 +1186,7 @@ export function installUi(Y) {
     ui.more.disabled = true;
     ui.more.textContent = 'Загружаю…';
     try {
-      const r = await Y.catalog.search(q, { offset: loadedCount, limit: PAGE_SIZE });
+      const r = await Y.catalog.search(q, searchOptions(loadedCount));
       if (seq !== querySeq || !enabled) return;
       if (!r?.ok) throw new Error(r?.error || 'Не удалось загрузить ещё');
       const rows = Array.isArray(r.results) ? r.results : [];
@@ -1063,7 +1389,14 @@ export function installUi(Y) {
     plHint.style.margin = '4px 0 2px';
     const plBadge = el('span', 'pl-badge', 'готов');
     plBadge.hidden = true;
-    secPlaylist.append(plLine, plHint, plBadge);
+    const plRow = el('div', 'pl-row');
+    const plDelete = el('button', 'btn pl-del', 'Удалить');
+    plDelete.type = 'button';
+    plDelete.hidden = true;
+    plDelete.title = 'Удалить все треки из плейлиста «Yunex Uncensored»';
+    plDelete.setAttribute('aria-label', plDelete.title);
+    plRow.append(plBadge, plDelete);
+    secPlaylist.append(plLine, plHint, plRow);
 
     /* Приложение */
     const secApp = el('section', 'section');
@@ -1074,9 +1407,42 @@ export function installUi(Y) {
     check.type = 'button';
     const appRow = el('div', 'btn-row');
     appRow.append(check);
-    secApp.append(versionLine, appRow);
+    const swDownloads = switchButton('Скачивание');
+    const rowDownloads = settingRow(
+      'Скачивание',
+      'Кнопка в меню строки трека. По умолчанию выключено',
+      swDownloads,
+    );
+    secApp.append(versionLine, appRow, rowDownloads.row);
 
-    body.append(secAnti, secBase, secPlaylist, secApp);
+    /* Закреплённые */
+    const secHistory = el('section', 'section');
+    secHistory.append(el('h4', 'section-title', 'Закреплённые'));
+    const histLine = el('div', 'stat-line');
+    histLine.append(el('span', null, 'Закреплённых'), el('b', null, '—'));
+    const histBtns = el('div', 'btn-row');
+    const clearPinned = el('button', 'btn', 'Очистить закреплённые');
+    clearPinned.type = 'button';
+    histBtns.append(clearPinned);
+    secHistory.append(histLine, histBtns);
+
+    /* Исключения антицензуры */
+    const secExcl = el('section', 'section');
+    secExcl.append(el('h4', 'section-title', 'Исключения антицензуры'));
+    const exclHint = el(
+      'p',
+      'set-hint',
+      'Треки и артисты, для которых подмена выключена. Добавить можно из меню ⋯ строки трека.',
+    );
+    exclHint.style.margin = '4px 0 2px';
+    const exclList = el('div', 'excl-list');
+    const exclBtns = el('div', 'btn-row');
+    const exclClear = el('button', 'btn', 'Сбросить все исключения');
+    exclClear.type = 'button';
+    exclBtns.append(exclClear);
+    secExcl.append(exclHint, exclList, exclBtns);
+
+    body.append(secAnti, secBase, secPlaylist, secHistory, secExcl, secApp);
     sheet.append(head, body);
 
     back.addEventListener('click', () => toggleSettings(false));
@@ -1085,6 +1451,51 @@ export function installUi(Y) {
     swMirrors.addEventListener('click', () =>
       Y.settings.set({ mirrors: !Y.settings.all().mirrors }),
     );
+    swDownloads.addEventListener('click', () =>
+      Y.settings.set({ downloads: !Y.settings.all().downloads }),
+    );
+    clearPinned.addEventListener('click', () => {
+      Y.library?.clearPinned?.();
+      showToast('Закреплённые очищены');
+      syncSettings();
+      refreshPinButtons();
+      if (!activeQuery) void search('', { force: true });
+    });
+    exclClear.addEventListener('click', () => {
+      Y.settings?.clearExclusions?.();
+      showToast('Исключения сброшены');
+      syncSettings();
+    });
+    plDelete.addEventListener('click', async () => {
+      if (plDeleteBusy) return;
+      if (!plDeleteArmed) {
+        plDeleteArmed = true;
+        plDelete.textContent = 'Точно удалить всё?';
+        plDelete.classList.add('armed');
+        if (plDeleteTimer) globalThis.clearTimeout(plDeleteTimer);
+        plDeleteTimer = globalThis.setTimeout(() => disarmPlDelete(), 4000);
+        return;
+      }
+      disarmPlDelete();
+      plDeleteBusy = true;
+      plDelete.disabled = true;
+      plDelete.textContent = 'Удаление…';
+      try {
+        const r = await Y.playlist.clearAll();
+        if (r?.ok) {
+          showToast(r.removed ? `Плейлист очищен: удалено ${r.removed}` : 'Плейлист уже пуст');
+        } else {
+          showToast('Не удалось очистить плейлист' + (r?.error ? `: ${r.error}` : ''), true);
+        }
+      } catch {
+        showToast('Не удалось очистить плейлист', true);
+      }
+      plDeleteBusy = false;
+      plDelete.disabled = false;
+      plDelete.textContent = 'Удалить';
+      syncSettings();
+      updateHead();
+    });
     refresh.addEventListener('click', () => refreshBase(refresh));
     check.addEventListener('click', () => {
       const fn = /** @type {any} */ (globalThis).__yunexCheckUpdates;
@@ -1104,15 +1515,37 @@ export function installUi(Y) {
       swBadges,
       swMirrors,
       rowMirrors,
+      swDownloads,
+      rowDownloads,
+      histLine,
+      exclList,
+      exclHint,
+      exclClear,
       statCount,
       statUpdated,
       statError,
       plLine,
       plHint,
       plBadge,
+      plRow,
+      plDelete,
       versionLine,
       refresh,
     };
+  }
+
+  /** Сброс двухшагового подтверждения кнопки «Удалить» весь плейлист. */
+  function disarmPlDelete() {
+    plDeleteArmed = false;
+    if (plDeleteTimer) {
+      globalThis.clearTimeout(plDeleteTimer);
+      plDeleteTimer = 0;
+    }
+    const btn = ui?.settings?.plDelete;
+    if (btn && !plDeleteBusy) {
+      btn.textContent = 'Удалить';
+      btn.classList.remove('armed');
+    }
   }
 
   function syncSettings() {
@@ -1128,7 +1561,52 @@ export function installUi(Y) {
       ? 'Сторонний прокси видит IP и ID треков'
       : 'Аудио напрямую с GitHub';
     ui.settings.rowMirrors.hintEl.classList.toggle('warn', s.mirrors === true);
-
+    ui.settings.swDownloads?.setAttribute('aria-pressed', String(s.downloads === true));
+    ui.settings.swDownloads?.setAttribute('aria-checked', String(s.downloads === true));
+    if (ui.settings.rowDownloads) {
+      ui.settings.rowDownloads.hintEl.textContent = s.downloads
+        ? 'Пункт «Скачать» в меню ⋯ строки; при включённых зеркалах аудио идёт через сторонний прокси'
+        : 'Кнопка в меню строки трека. По умолчанию выключено';
+      ui.settings.rowDownloads.hintEl.classList.toggle('warn', s.downloads === true);
+    }
+    if (ui.settings.histLine) {
+      const pinnedN = Y.library?.pinned?.().length || 0;
+      ui.settings.histLine.lastElementChild.textContent = String(pinnedN);
+    }
+    // Исключения: список с удалением по одному; пусто — подсказка вместо списка.
+    if (ui.settings.exclList) {
+      const ex = Y.settings?.exclusions?.() || { tracks: [], artists: [] };
+      const total = ex.tracks.length + ex.artists.length;
+      ui.settings.exclList.replaceChildren();
+      ui.settings.exclClear.hidden = total === 0;
+      if (ui.settings.exclHint) {
+        ui.settings.exclHint.hidden = total > 0;
+      }
+      const addExclItem = (label, removeLabel, onRemove) => {
+        const row = el('div', 'excl-item');
+        const text = el('span', 'excl-name', label);
+        const del = el('button', 'excl-del', '×');
+        del.type = 'button';
+        del.title = removeLabel;
+        del.setAttribute('aria-label', removeLabel);
+        del.addEventListener('click', () => {
+          onRemove();
+          syncSettings();
+        });
+        row.append(text, del);
+        ui.settings.exclList.append(row);
+      };
+      for (const id of ex.tracks) {
+        addExclItem('Трек ' + id, 'Снова подменять трек ' + id, () =>
+          Y.settings.setTrackExcluded(id, false),
+        );
+      }
+      for (const name of ex.artists) {
+        addExclItem(name, 'Снова подменять артиста «' + name + '»', () =>
+          Y.settings.setArtistExcluded(name, false),
+        );
+      }
+    }
     let cat = null;
     try {
       cat = Y.catalog.state();
@@ -1145,6 +1623,9 @@ export function installUi(Y) {
     const pl = Y.playlist?.status?.();
     ui.settings.plLine.lastElementChild.textContent = pl?.kind || 'не создан';
     ui.settings.plBadge.hidden = !pl?.kind;
+    if (ui.settings.plRow) ui.settings.plRow.hidden = !pl?.kind;
+    if (ui.settings.plDelete) ui.settings.plDelete.hidden = !pl?.kind;
+    disarmPlDelete();
     ui.settings.plHint.textContent = pl?.kind
       ? 'ID сохранён: ' + pl.kind + ' · добавлено ' + pl.added
       : 'Нажми ⚡ рядом с цензурным треком — плейлист создастся сам.';
@@ -1209,7 +1690,7 @@ export function installUi(Y) {
   }
 
   function mount() {
-    if (host || !document.documentElement) return;
+    if (unmounted || host || !document.documentElement) return;
     host = el('div');
     host.dataset.fkRestoreRoot = 'true';
     host.hidden = true;
@@ -1276,9 +1757,18 @@ export function installUi(Y) {
     route.type = 'button';
     route.hidden = true;
 
-    const batchAdd = el('button', 'route batch-add', 'Добавить все треки страницы в Uncensored');
-    batchAdd.type = 'button';
-    batchAdd.title = 'Ссылки на треки со страницы, которые есть в базе Yunex';
+    const tabs = el('div', 'tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Разделы панели');
+    const tabAll = el('button', 'tab active', 'Все');
+    tabAll.type = 'button';
+    tabAll.setAttribute('role', 'tab');
+    tabAll.setAttribute('aria-selected', 'true');
+    const tabPinned = el('button', 'tab', 'Закреплённые');
+    tabPinned.type = 'button';
+    tabPinned.setAttribute('role', 'tab');
+    tabPinned.setAttribute('aria-selected', 'false');
+    tabs.append(tabAll, tabPinned);
 
     const resultsBar = el('div', 'resultsbar');
     const status = el('div', 'status', 'Введи название или артиста');
@@ -1359,18 +1849,43 @@ export function installUi(Y) {
     volumeGroup.append(mute, volumePanel);
     playerControls.append(mainPlay, timeline, volumeGroup);
     playerControls.hidden = true;
-    now.append(nowHead, playStatus, playerControls);
+
+    const nowBroken = el('div', 'now-broken');
+    nowBroken.hidden = true;
+    const brokenWrong = el('button', 'now-broken-btn', 'Не та запись');
+    brokenWrong.type = 'button';
+    const brokenUnplayable = el('button', 'now-broken-btn', 'Не играет');
+    brokenUnplayable.type = 'button';
+    brokenWrong.title = 'Сообщить, что под этим названием лежит другая запись';
+    brokenUnplayable.title = 'Сообщить, что аудио не воспроизводится';
+    nowBroken.append(brokenWrong, brokenUnplayable);
+    brokenWrong.addEventListener('click', () => {
+      const rec = currentRecordForReport();
+      if (rec) void Y.report?.submitBroken?.('wrong', rec);
+    });
+    brokenUnplayable.addEventListener('click', () => {
+      const rec = currentRecordForReport();
+      if (rec) void Y.report?.submitBroken?.('unplayable', rec);
+    });
+    now.append(nowHead, playStatus, nowBroken, playerControls);
 
     const toast = el('div', 'toast hidden');
     toast.setAttribute('role', 'status');
-    toast.append(el('span', 'toast-icon', '✓'), el('span', 'toast-text'));
+    const toastAction = el('button', 'toast-action', '');
+    toastAction.type = 'button';
+    toastAction.hidden = true;
+    toast.append(el('span', 'toast-icon', '✓'), el('span', 'toast-text'), toastAction);
+
+    const rowMenu = el('div', 'row-menu');
+    rowMenu.setAttribute('role', 'menu');
+    rowMenu.hidden = true;
 
     panel.append(
       header,
       toolbar.bar,
       form,
       route,
-      batchAdd,
+      tabs,
       resultsBar,
       skeleton,
       list,
@@ -1381,7 +1896,7 @@ export function installUi(Y) {
     );
     // Тост — в корне shadow DOM, а не внутри панели: уведомления должны
     // быть видны и при закрытой панели (панель скрывается через hidden).
-    root.append(style, panel, launcher, toast);
+    root.append(style, panel, launcher, toast, rowMenu);
     document.documentElement.append(host);
 
     ui = {
@@ -1397,8 +1912,12 @@ export function installUi(Y) {
       settingsBtn: toolbar.settings,
       input,
       clear,
+      tabAll,
+      tabPinned,
       route,
-      batchAdd,
+      nowBroken,
+      rowMenu,
+      toastAction,
       status,
       skeleton,
       list,
@@ -1448,6 +1967,14 @@ export function installUi(Y) {
       e.preventDefault();
       search(input.value, { force: true });
     });
+    tabAll.addEventListener('click', () => {
+      setTab('all');
+      void search(input.value, { force: true });
+    });
+    tabPinned.addEventListener('click', () => {
+      setTab('pinned');
+      void search(input.value, { force: true });
+    });
     input.addEventListener('input', () => {
       clear.hidden = !input.value;
       queueSearch(input.value, false, true);
@@ -1465,7 +1992,6 @@ export function installUi(Y) {
         search(lastDirectId, { force: true });
       }
     });
-    batchAdd.addEventListener('click', () => addAllPageTracks(batchAdd));
     versionToggle.addEventListener('click', () => toggleVersion());
     more.addEventListener('click', () => loadMore());
 
@@ -1481,6 +2007,12 @@ export function installUi(Y) {
       },
       { passive: false },
     );
+
+    list.addEventListener('scroll', () => closeRowMenu(), { passive: true });
+    root.addEventListener('pointerdown', (e) => {
+      if (ui.rowMenu.hidden) return;
+      if (!ui.rowMenu.contains(/** @type {Node} */ (e.target))) closeRowMenu();
+    });
 
     stop.addEventListener('click', () => stopAudio('Остановлено'));
     mainPlay.addEventListener('click', () => toggleAudio());
@@ -1500,6 +2032,10 @@ export function installUi(Y) {
     function onKeyDown(e) {
       e.stopPropagation();
       if (!opened) return;
+      if (e.key === 'Escape' && ui.rowMenu && !ui.rowMenu.hidden) {
+        closeRowMenu();
+        return;
+      }
       if (e.key === 'Escape') {
         if (!settings.sheet.hidden) {
           toggleSettings(false);
@@ -1563,7 +2099,7 @@ export function installUi(Y) {
       host.removeEventListener('keyup', swallowKey);
     };
 
-    Y.settings.onChange(() => {
+    const offSettings = Y.settings.onChange(() => {
       syncSettings();
       updateHead();
       applyEnabled(Y.settings.all().enabled);
@@ -1574,44 +2110,45 @@ export function installUi(Y) {
     syncSettings();
     updateHead();
 
-    Y.catalog.onChange(() => {
+    const offCatalog = Y.catalog.onChange(() => {
       updateHead();
       syncSettings();
       if (enabled && (opened || lastSiteQuery)) queueSearch(ui.input.value, !!lastSiteQuery, true);
     });
 
-    document.addEventListener(
-      'input',
-      (e) => {
-        const target = /** @type {HTMLInputElement} */ (e.target);
-        if (!enabled || !isSearchField(target)) return;
-        const q = clean(target.value);
-        if (!q) {
-          lastSiteQuery = '';
-          clearTimeout(debounce);
-          querySeq++;
-          activeQuery = '';
-          ui.input.value = '';
-          ui.clear.hidden = true;
-          ui.list.replaceChildren();
-          showSkeleton(false);
-          updateLauncher(0);
-          if (opened) {
-            setStatus('Введи название или артиста');
-            showEmpty(false);
-          }
-          return;
+    // Глобальные слушатели именованы и снимаются в unmount: анонимные
+    // переживали выгрузку, дублировались при переинжекции и падали
+    // на уже пустом замыкании (ui === null).
+    const onDocumentInput = (e) => {
+      const target = /** @type {HTMLInputElement} */ (e.target);
+      if (!enabled || !isSearchField(target)) return;
+      const q = clean(target.value);
+      if (!q) {
+        lastSiteQuery = '';
+        clearTimeout(debounce);
+        querySeq++;
+        activeQuery = '';
+        ui.input.value = '';
+        ui.clear.hidden = true;
+        ui.list.replaceChildren();
+        showSkeleton(false);
+        updateLauncher(0);
+        if (opened) {
+          setStatus('Введи название или артиста');
+          showEmpty(false);
         }
-        lastSiteQuery = q;
-        ui.input.value = q;
-        ui.clear.hidden = false;
-        queueSearch(q, true, true);
-      },
-      true,
-    );
+        return;
+      }
+      lastSiteQuery = q;
+      ui.input.value = q;
+      ui.clear.hidden = false;
+      queueSearch(q, true, true);
+    };
+    document.addEventListener('input', onDocumentInput, true);
 
-    window.addEventListener('popstate', () => syncSite());
-    window.addEventListener('hashchange', () => syncSite());
+    const onRouteChange = () => syncSite();
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
     let resizeFrame = 0;
     const onResize = () => {
       if (resizeFrame) return;
@@ -1623,7 +2160,34 @@ export function installUi(Y) {
     window.addEventListener('resize', onResize);
     window.visualViewport?.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
-    window.addEventListener('pagehide', () => stopAudio());
+    const onPageHide = () => stopAudio();
+    window.addEventListener('pagehide', onPageHide);
+
+    unbindGlobals = () => {
+      try {
+        offSettings?.();
+      } catch {
+        /* уже отписан */
+      }
+      try {
+        offCatalog?.();
+      } catch {
+        /* уже отписан */
+      }
+      try {
+        offPlaylist?.();
+      } catch {
+        /* уже отписан */
+      }
+      offPlaylist = null;
+      document.removeEventListener('input', onDocumentInput, true);
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+      window.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      window.removeEventListener('pagehide', onPageHide);
+    };
 
     controlsTimer = window.setInterval(() => {
       if (enabled && currentId) updateControls();
@@ -1645,7 +2209,7 @@ export function installUi(Y) {
 
   // Удалили плейлист в клиенте — сразу обновляем подпись и настройки,
   // не дожидаясь очередного тика таймера.
-  Y.playlist?.onChange?.(() => {
+  offPlaylist = Y.playlist?.onChange?.(() => {
     if (unmounted) return;
     updateHead();
     syncSettings();
@@ -1695,6 +2259,8 @@ export function installUi(Y) {
       unmounted = true;
       unbindKeys?.();
       unbindKeys = null;
+      unbindGlobals?.();
+      unbindGlobals = null;
       window.clearInterval(controlsTimer);
       window.clearInterval(syncTimer);
       clearTimeout(debounce);

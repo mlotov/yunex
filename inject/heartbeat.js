@@ -2,6 +2,9 @@
  * завершился жёстко (снятие задачи, краш) и штатная очистка не выполнилась.
  *
  * Порт сервера приходит префиксом инжектора (`window.__YUNEX_HB_PORT__`).
+ * Токен запуска (`__YUNEX_HB_TOKEN__`) шлётся первым сообщением
+ * `auth:<token>`: без авторизации сервер не отвечает на ping и не
+ * принимает отчёты — порт может просканировать любой локальный процесс.
  * Логика fail-open: пока первое соединение не установилось ни разу,
  * реакция на обрывы отключена — если среда запрещает ws://127.0.0.1,
  * бандл просто не получает heartbeat и работает как раньше. После
@@ -11,11 +14,21 @@
 
 /**
  * @param {any} Y публичный фасад бандла (нужен unmount)
+ * @param {{port?: number, token?: string, WebSocketImpl?: typeof WebSocket}} [options]
  * @returns {() => void} стоп-функция для штатной выгрузки
  */
-export function startHeartbeat(Y) {
-  const port = globalThis.__YUNEX_HB_PORT__;
+export function startHeartbeat(Y, options = {}) {
+  const port = options.port ?? globalThis.__YUNEX_HB_PORT__;
   if (!port) return () => {};
+  const token = options.token ?? globalThis.__YUNEX_HB_TOKEN__ ?? '';
+  const WSImpl = options.WebSocketImpl ?? globalThis.WebSocket;
+  const isDocHidden = () => {
+    try {
+      return !!globalThis.document?.hidden;
+    } catch {
+      return false;
+    }
+  };
 
   let stopped = false;
   let everConnected = false;
@@ -50,7 +63,7 @@ export function startHeartbeat(Y) {
     }
     // В фоне таймеры троттлятся и ответы опаздывают штатно: промахи
     // не считаем, но переподключение продолжаем (tick ниже).
-    if (document.hidden) {
+    if (isDocHidden()) {
       schedule(5000);
       return;
     }
@@ -69,9 +82,9 @@ export function startHeartbeat(Y) {
 
   function tick() {
     if (stopped) return;
-    if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    if (!ws || ws.readyState === WSImpl.CLOSED || ws.readyState === WSImpl.CLOSING) {
       try {
-        ws = new WebSocket(`ws://127.0.0.1:${port}`);
+        ws = new WSImpl(`ws://127.0.0.1:${port}`);
       } catch {
         onMiss();
         return;
@@ -80,6 +93,11 @@ export function startHeartbeat(Y) {
         everConnected = true;
         misses = 0;
         globalThis.clearTimeout(pongTimer);
+        try {
+          if (token) ws?.send(`auth:${token}`);
+        } catch {
+          /* авторизация не удалась — ping всё равно получит отказ */
+        }
         schedule(100);
       };
       ws.onmessage = (event) => {
@@ -103,10 +121,10 @@ export function startHeartbeat(Y) {
       schedule(5000);
       return;
     }
-    if (ws.readyState === WebSocket.OPEN) {
+    if (ws.readyState === WSImpl.OPEN) {
       // Подключение в фоне держим (иначе everConnected не встанет, пока
       // окно не сфокусируют), но ping не шлём: pong всё равно опоздает.
-      if (document.hidden) {
+      if (isDocHidden()) {
         schedule(5000);
         return;
       }

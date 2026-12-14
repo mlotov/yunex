@@ -25,7 +25,7 @@ debug-сборку Tauri, поэтому после правок в `inject/` д
 
 | Команда | Что делает |
 |---|---|
-| `npm run build:inject` | esbuild → `inject/dist/bundle.js` (IIFE + inline sourcemap) |
+| `npm run build:inject` | esbuild → `inject/dist/bundle.js` (минифицированный IIFE без inline sourcemap) |
 | `npm run check` | `node --check` по всем JS-файлам + сборка и разбор бандла |
 | `npm test` | `node --test` — core, каталог, CDP, настройки, бандл |
 | `npm run lint` | ESLint (flat config) |
@@ -113,7 +113,7 @@ devDependencies), установщик — `cargo tauri build` или CI. Про
 ### Бандл страницы
 
 Модули в `inject/` — ES-модули, но в клиент попадает один файл:
-`tools/build-inject.js` собирает `inject/index.js` в IIFE с inline sourcemap.
+`tools/build-inject.js` собирает `inject/index.js` в минифицированный IIFE без inline sourcemap.
 `tools/lib/bundle.js` читает `inject/dist/bundle.js`, считает sha1 и оборачивает
 код в guard по `window.__YMU_BUNDLE__`, чтобы повторная инъекция не запускала
 второй экземпляр.
@@ -179,10 +179,18 @@ node tools/netwatch.js 10
 
 ## Тесты
 
-- `test/core.test.mjs` — границы `allowedUrl`, парсеры, поиск.
+- `test/core.test.mjs` — границы `allowedUrl`, парсеры, поиск (включая транслит и опечатки).
 - `test/catalog.test.mjs` — загрузчик каталога с фейковыми `fetch`/часами:
   TTL, backoff, кэш между сессиями.
 - `test/cdp.test.mjs` — мок WebSocket-сервер: таймауты, ошибки, события.
+- `test/report.test.mjs` — сообщения о цензуре и о битых записях.
+- `test/playlist.test.mjs` — Yunex Uncensored: добавление, удаление, самолечение.
+- `test/player.test.mjs` — хуки плеера, per-track override и исключения.
+- `test/censor.test.mjs` — бейджи ⚡ в строках, страница «Мне нравится» (⚡ у кнопки скачивания).
+- `test/playlist-header.test.mjs` — молния в шапке плейлиста: вставка рядом со скачиванием, пакетное добавление в Yunex Uncensored.
+- `test/native.test.mjs` — состояние нативного плеера.
+- `test/fast.test.mjs` — зеркала аудио.
+- `test/library.test.mjs` — закреплённые треки библиотеки, имя файла загрузки, настройки и исключения.
 - `test/app.test.mjs` — настройки, бандл, выбор страницы и порта.
 
 Тесты не требуют собранного приложения и живого клиента; Windows-специфичный код

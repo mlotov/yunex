@@ -170,10 +170,24 @@ async function unmountAndCheck(cdp) {
     await unmountAndCheck(cdp);
     ok('хост снят');
     await cdp.evaluate(bundle.code);
-    await sleep(600);
-    const resurrected = await cdp.evaluate("!!document.querySelector('[data-fk-restore-root]')");
-    if (resurrected) throw new Error('бандл воскрес после unmount без перезагрузки');
-    ok('без перезагрузки бандл не воскресает');
+    // Переустановка после unmount — проектное поведение: unmount снимает
+    // маркеры (__YMU/__YMU_BUNDLE__), и тот же бандл ставится заново на той
+    // же странице (инжектор полагается на это после выгрузки). Проверяем,
+    // что повторная установка проходит чисто и хост ровно один.
+    const reinstalled = await poll(
+      async () => {
+        const s = await readState(cdp);
+        return s?.installed && s?.host ? s : null;
+      },
+      20000,
+      500,
+    );
+    assertInstalled(reinstalled, 'после переустановки на той же странице');
+    const hostCount2 = await cdp.evaluate(
+      "document.querySelectorAll('[data-fk-restore-root]').length",
+    );
+    if (hostCount2 !== 1) throw new Error('хостов панели после переустановки: ' + hostCount2);
+    ok('после unmount бандл чисто переустановлен, хост один');
 
     step('перезагрузка страницы');
     try {

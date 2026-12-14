@@ -152,6 +152,16 @@ test('первая загрузка качает все источники, по
   assert.equal(h.calls.length, 6);
 });
 
+test('принудительный load(true) во время летящей загрузки не теряется', async () => {
+  const h = harness();
+  const first = h.catalog.load();
+  const forced = h.catalog.load(true);
+  await forced;
+  await first;
+  // Первая волна (6 источников) + повторная принудительная волна.
+  assert.equal(h.calls.length, 12);
+});
+
 test('через 7 часов каталоги обновляются, README остаются в кэше', async () => {
   const h = harness();
   await h.catalog.load();

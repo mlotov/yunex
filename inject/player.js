@@ -7,12 +7,13 @@
 import { id as trackId } from './vendor/core.js';
 
 /**
- * @param {{catalog: any, fast: any,
+ * @param {{catalog: any, fast: any, settings?: any,
  *   window?: any, document?: Document}} options
  */
 export function createPlayer(options) {
   const catalogApi = options.catalog;
   const fast = options.fast;
+  const settings = options.settings ?? null;
   const win = options.window ?? globalThis;
   const doc = options.document ?? globalThis.document;
 
@@ -26,8 +27,11 @@ export function createPlayer(options) {
   let scans = 0;
   let hooked = 0;
   let lastKey = '';
-  const patched = new WeakSet();
+  /** proto → оригиналы для восстановления в unmount (WeakSet восстанавливать не умеет). */
+  const patched = new Map();
   const inspected = new WeakSet();
+  let stopped = false;
+  let tickTimer = 0;
 
   function nativeId(key) {
     return !!key && catalog.has(key);
@@ -46,12 +50,31 @@ export function createPlayer(options) {
   }
 
   /**
-   * Действующее состояние антицензуры для трека: явный override важнее глобального.
+   * Исключён трек/артист в настройках страницы? Синтетические записи (их нет
+   * в каталоге Яндекса) исключением не блокируются: их нечем заменить.
+   * @param {string} key
+   */
+  function isExcludedRec(key) {
+    try {
+      if (typeof settings?.isExcluded !== 'function') return false;
+      const rec = catalogApi?.record ? catalogApi.record(String(key)) : null;
+      if (rec?.synthetic) return false;
+      return settings.isExcluded({ id: String(key), artists: rec?.artists || '' }) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Действующее состояние антицензуры для трека.
+   * Приоритет: явный per-track override > исключение пользователя > глобальный тогл.
    * @param {string} key
    */
   function effectiveEnabled(key) {
     const o = overrides.get(String(key));
-    return o === undefined ? enabled : o;
+    if (o !== undefined) return o;
+    if (isExcludedRec(key)) return false;
+    return enabled;
   }
 
   /** @param {string} key Возвращает true/false, либо null без явного override. */
@@ -132,7 +155,7 @@ export function createPlayer(options) {
     try {
       proto.getFileInfo = single;
       if (proto.getFileInfo !== single) return;
-      patched.add(proto);
+      patched.set(proto, { single: native, batch: originalBatch });
       hooked++;
     } catch {
       return;
@@ -244,9 +267,10 @@ export function createPlayer(options) {
   const originalPause =
     mediaProto && typeof mediaProto.pause === 'function' ? mediaProto.pause : null;
   let lastMedia = null;
+  let patchedPlay = null;
   if (originalPlay) {
     try {
-      mediaProto.play = function (...args) {
+      patchedPlay = function (...args) {
         try {
           if (String(this.tagName).toUpperCase() === 'AUDIO') lastMedia = this;
         } catch {
@@ -254,8 +278,10 @@ export function createPlayer(options) {
         }
         return Reflect.apply(originalPlay, this, args);
       };
+      mediaProto.play = patchedPlay;
     } catch {
       /* прототип защищён */
+      patchedPlay = null;
     }
   }
   function pauseNative() {
@@ -269,33 +295,31 @@ export function createPlayer(options) {
 
   // Ошибка загрузки аудио через зеркало: сбрасываем выбор, следующий трек
   // выберет зеркало заново.
+  const onMediaError = (e) => {
+    const t = /** @type {Element|null} */ (e.target);
+    if (t && String(t.tagName).toUpperCase() === 'AUDIO') {
+      try {
+        fast?.invalidate();
+      } catch {
+        /* нет зеркала */
+      }
+    }
+  };
   try {
-    doc.addEventListener(
-      'error',
-      (e) => {
-        const t = /** @type {Element|null} */ (e.target);
-        if (t && String(t.tagName).toUpperCase() === 'AUDIO') {
-          try {
-            fast?.invalidate();
-          } catch {
-            /* нет зеркала */
-          }
-        }
-      },
-      true,
-    );
+    doc.addEventListener('error', onMediaError, true);
   } catch {
     /* нет document */
   }
 
   function tick() {
+    if (stopped) return;
     try {
       if (enabled || overrides.size) findRuntime();
     } catch {
       /* runtime сменился */
     }
     scans++;
-    win.setTimeout(tick, scans < 50 ? 200 : hooked ? 10_000 : 2500);
+    tickTimer = win.setTimeout(tick, scans < 50 ? 200 : hooked ? 10_000 : 2500);
   }
   tick();
 
@@ -321,6 +345,47 @@ export function createPlayer(options) {
       }
     },
     resolve: (key) => replacement(String(key)),
+    /**
+     * Полная выгрузка: останавливаем tick, возвращаем оригинальные
+     * getFileInfo/getFileInfoBatch и play на прототипах и снимаем
+     * маркер, чтобы повторное внедрение патчило заново.
+     */
+    unmount: () => {
+      stopped = true;
+      try {
+        win.clearTimeout?.(tickTimer);
+      } catch {
+        /* таймер уже завершён */
+      }
+      tickTimer = 0;
+      try {
+        doc.removeEventListener?.('error', onMediaError, true);
+      } catch {
+        /* нет document */
+      }
+      for (const [proto, orig] of patched) {
+        try {
+          proto.getFileInfo = orig.single;
+          if (orig.batch) proto.getFileInfoBatch = orig.batch;
+        } catch {
+          /* прототип мог быть заморожен после патча */
+        }
+      }
+      patched.clear();
+      hooked = 0;
+      if (patchedPlay && mediaProto && mediaProto.play === patchedPlay && originalPlay) {
+        try {
+          mediaProto.play = originalPlay;
+        } catch {
+          /* прототип защищён */
+        }
+      }
+      try {
+        delete win.__fkBrowserInstalled;
+      } catch {
+        /* маркер не критичен */
+      }
+    },
   };
   Object.defineProperty(win, '__fkBrowserInstalled', { value: api, configurable: true });
   return api;

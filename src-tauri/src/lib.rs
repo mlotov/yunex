@@ -288,10 +288,12 @@ pub fn run() {
             }));
 
             let handle = app.handle().clone();
-            let hb_port = heartbeat::start(Arc::new(reports::ReportService::new(
-                data_dir.clone(),
-            )));
-            let tx = manager::spawn(handle.clone(), settings.clone(), status.clone(), hb_port);
+            let hb_token = heartbeat::new_token();
+            let hb_port = heartbeat::start(
+                Arc::new(reports::ReportService::new(data_dir.clone())),
+                hb_token.clone(),
+            );
+            let tx = manager::spawn(handle.clone(), settings.clone(), status.clone(), hb_port, hb_token);
             // Следующие запуски будят этот экземпляр через событие:
             // watcher превращает сигнал в открытие панели/окна статуса.
             single_instance::spawn_watcher(activate_event, handle.clone(), tx.clone());

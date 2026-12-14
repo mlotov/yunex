@@ -20,9 +20,9 @@ async function main() {
     target: ['chrome110'],
     charset: 'utf8',
     // Минификация и без sourcemap: inline-карта съедала больше половины
-    // бандла. Для отладки в страницы вернуть sourcemap: 'inline' временно.
+    // бандла. Для отладки в живой странице: YUNEX_SOURCEMAP=inline npm run build:inject.
     minify: true,
-    sourcemap: false,
+    sourcemap: process.env.YUNEX_SOURCEMAP === 'inline' ? 'inline' : false,
     legalComments: 'none',
     loader: { '.css': 'text' },
     logLevel: 'warning',

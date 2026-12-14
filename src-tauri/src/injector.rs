@@ -21,29 +21,37 @@ pub struct Injector {
     script_id: Option<String>,
     /// Порт heartbeat-сервера: передаётся бандлу префиксом перед кодом.
     hb_port: u16,
+    /// Токен авторизации heartbeat на этот запуск (см. heartbeat.rs).
+    hb_token: String,
     last_reload: Instant,
     page_url: String,
     check_requested: Arc<AtomicBool>,
 }
 
 impl Injector {
-    pub fn new(bundle: Bundle, hb_port: u16) -> Self {
+    pub fn new(bundle: Bundle, hb_port: u16, hb_token: String) -> Self {
         Self {
             bundle,
             cdp: None,
             script_id: None,
             hb_port,
+            hb_token,
             last_reload: Instant::now() - Duration::from_secs(60),
             page_url: String::new(),
             check_requested: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// Код бандла с префиксом порта heartbeat: страница читает его до
-    /// установки и дальше пингует сервер (см. inject/heartbeat.js).
+    /// Код бандла с префиксом порта и токена heartbeat: страница читает их
+    /// до установки и дальше авторизуется на сервере (см. inject/heartbeat.js).
     fn with_hb_port(&self, code: &str) -> String {
         if self.hb_port > 0 {
-            format!("window.__YUNEX_HB_PORT__={};\n{}", self.hb_port, code)
+            format!(
+                "window.__YUNEX_HB_PORT__={};window.__YUNEX_HB_TOKEN__={};\n{}",
+                self.hb_port,
+                serde_json::to_string(&self.hb_token).unwrap_or_else(|_| "\"\"".to_string()),
+                code
+            )
         } else {
             code.to_string()
         }

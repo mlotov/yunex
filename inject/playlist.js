@@ -10,12 +10,16 @@
  * Всё выполняется в странице клиента: cookie авторизации уже на месте, а
  * временные файлы на диск не пишутся вовсе — аудио идёт из памяти в FormData.
  */
+import { audioUrl } from './vendor/core.js';
+import { normalizeArtistName } from './settings.js';
 
 const API = 'https://api.music.yandex.net';
 const STATE_KEY = 'ymu:uncensored:playlist:v1';
 const ADDED_KEY = 'ymu:uncensored:added:v1';
 const TITLE = 'Yunex Uncensored';
 const MAX_FILE = 120 * 1024 * 1024;
+/** Потолок загрузки файла для upload: зависшее зеркало не должно вешать очередь. */
+const DOWNLOAD_TIMEOUT_MS = 180 * 1000;
 const ADDED_TTL = 30 * 24 * 60 * 60 * 1000;
 
 /** @typedef {{uid: number, kind: string, cover: boolean, updated: number}} PlaylistState */
@@ -106,9 +110,18 @@ export function createPlaylist(options) {
   /** @type {Set<(reason: string) => void>} */
   const listeners = new Set();
 
+  // Кэш addedMap: раньше каждый has()/status() перечитывал и перепарсивал
+  // весь JSON из localStorage (has() дёргается на каждую строку списка).
+  // Ключ кэша — исходная строка из стораджа: чужие изменения заметны сразу.
+  let addedCacheRaw = null;
+  /** @type {Record<string, {ts: number, trackId: string, name: string}>|null} */
+  let addedCacheMap = null;
+
   /** Подписка на смену самого плейлиста (создан/удалён/сменился аккаунт). */
   function onChange(fn) {
-    if (typeof fn === 'function') listeners.add(fn);
+    if (typeof fn !== 'function') return () => {};
+    listeners.add(fn);
+    return () => listeners.delete(fn);
   }
 
   function notify(reason = 'changed') {
@@ -430,50 +443,353 @@ export function createPlaylist(options) {
   }
 
   function addedMap() {
-    const raw = readJson(storage, ADDED_KEY);
+    let rawText;
+    try {
+      rawText = storage?.getItem(ADDED_KEY) ?? null;
+    } catch {
+      rawText = null;
+    }
+    if (addedCacheMap && addedCacheRaw === rawText) return { ...addedCacheMap };
+    let raw;
+    try {
+      const parsed = JSON.parse(rawText || 'null');
+      raw = parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      raw = null;
+    }
     const now = Date.now();
-    /** @type {Record<string, number>} */
+    /** @type {Record<string, {ts: number, trackId: string, name: string}>} */
     const out = {};
     if (raw) {
       for (const [key, value] of Object.entries(raw)) {
-        const stamp = Number(value) || 0;
-        if (stamp && now - stamp < ADDED_TTL) out[key] = stamp;
+        if (!/^\d{1,20}$/.test(key)) continue;
+        // Старый формат: чистый timestamp. Новый: {ts, trackId, name} —
+        // ugc-id загрузки и имя файла нужны для удаления и самолечения.
+        const rec =
+          value && typeof value === 'object'
+            ? {
+                ts: Number(value.ts) || 0,
+                trackId: /^\d{1,20}$/.test(String(value.trackId || ''))
+                  ? String(value.trackId)
+                  : '',
+                name: String(value.name || '').slice(0, 200),
+              }
+            : { ts: Number(value) || 0, trackId: '', name: '' };
+        if (rec.ts && now - rec.ts < ADDED_TTL) out[key] = rec;
       }
     }
-    return out;
+    addedCacheRaw = rawText;
+    addedCacheMap = out;
+    return { ...out };
   }
 
-  function markAdded(id) {
-    const added = addedMap();
-    added[String(id)] = Date.now();
+  function saveAdded(map) {
+    const text = JSON.stringify(map);
     try {
-      storage?.setItem(ADDED_KEY, JSON.stringify(added));
+      storage?.setItem(ADDED_KEY, text);
+      addedCacheRaw = text;
+      addedCacheMap = map;
     } catch {
       /* переполнение не должно ломать добавление */
+      addedCacheRaw = null;
+      addedCacheMap = null;
     }
+  }
+
+  /**
+   * @param {string} id
+   * @param {{trackId?: string, name?: string}} [meta]
+   */
+  function markAdded(id, meta = {}) {
+    const added = addedMap();
+    const prev = added[String(id)];
+    added[String(id)] = {
+      ts: Date.now(),
+      trackId: meta.trackId || prev?.trackId || '',
+      name: meta.name || prev?.name || '',
+    };
+    saveAdded(added);
+  }
+
+  function unmarkAdded(id) {
+    const added = addedMap();
+    if (!(String(id) in added)) return false;
+    delete added[String(id)];
+    saveAdded(added);
+    return true;
+  }
+
+  function addedIds() {
+    return Object.keys(addedMap());
   }
 
   function alreadyAdded(id) {
     return !!addedMap()[String(id)];
   }
 
-  async function download(url) {
-    const res = await fetchImpl(url, {
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      cache: 'no-store',
-    });
-    if (!res.ok) throw new Error('Не удалось скачать восстановленную версию');
-    const size = Number(res.headers.get('content-length')) || 0;
-    if (size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
-    const blob = await res.blob();
-    if (!blob.size) throw new Error('Пустой аудиофайл');
-    if (blob.size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
-    return blob;
+  /* ── состав плейлиста на сервере: удаление и самолечение ── */
+
+  /** @type {{at: number, uid: number, kind: string, tracks: any[], revision: number}} */
+  let tracksCache = { at: 0, uid: 0, kind: '', tracks: [], revision: 1 };
+  const TRACKS_TTL = 30 * 1000;
+
+  async function fetchPlaylist(uid, kind, force = false) {
+    if (
+      !force &&
+      tracksCache.uid === uid &&
+      tracksCache.kind === String(kind) &&
+      Date.now() - tracksCache.at < TRACKS_TTL
+    ) {
+      return tracksCache;
+    }
+    const data = await api(`/users/${uid}/playlists/${encodeURIComponent(kind)}`);
+    const root = data?.result && typeof data.result === 'object' ? data.result : data;
+    tracksCache = {
+      at: Date.now(),
+      uid,
+      kind: String(kind),
+      tracks: Array.isArray(root?.tracks) ? root.tracks : [],
+      revision: Number(root?.revision) || 1,
+    };
+    return tracksCache;
   }
 
-  async function uploadTrack(uid, kind, record) {
-    const blob = await download(record.url);
+  /** Нормализация для сравнения с составом плейлиста — общая со settings. */
+  function normKey(v) {
+    return normalizeArtistName(v);
+  }
+
+  /**
+   * Индекс записи в составе плейлиста: по ugc-id загрузки, затем по имени
+   * файла, затем (если сервер отдал названия) по «Артист — Название».
+   * Матч по одному названию не используем: чужой трек с тем же именем
+   * удалять нельзя. Несколько совпадений — неоднозначно (-2): трек на месте,
+   * но какой именно — неизвестно; вызывающие не должны путать это с -1
+   * («не найден»). -1 — не найдена (или состав без названий проверить нельзя).
+   * @param {any[]} tracks
+   * @param {{trackId?: string, name?: string}|undefined} meta
+   * @param {any} record
+   */
+  function entryIndex(tracks, meta, record) {
+    if (meta?.trackId) {
+      const byId = tracks.findIndex((e) => String(e?.id ?? '') === String(meta.trackId));
+      if (byId >= 0) return byId;
+    }
+    const wanted = new Set();
+    if (meta?.name) wanted.add(normKey(String(meta.name).replace(/\.mp3$/i, '')));
+    if (record?.title) {
+      const artist = String(record.artists || '')
+        .split(',')[0]
+        .trim();
+      if (artist) wanted.add(normKey(`${artist} — ${record.title}`));
+    }
+    if (!wanted.size) return -1;
+    let found = -1;
+    for (let i = 0; i < tracks.length; i++) {
+      const entry = tracks[i];
+      const title = entry?.title ?? entry?.name;
+      if (typeof title === 'string' && title && wanted.has(normKey(title))) {
+        if (found >= 0) return -2; // неоднозначно: какой из двух — неизвестно
+        found = i;
+      }
+    }
+    return found;
+  }
+
+  /** Можно ли вообще опознать трек в составе: есть ugc-id/имя или сервер отдал названия. */
+  function verifiable(tracks, meta) {
+    return !!(
+      meta?.trackId ||
+      meta?.name ||
+      tracks.some((e) => e && typeof e.title === 'string' && e.title)
+    );
+  }
+
+  /**
+   * Сверка локальных отметок с фактическим составом на сервере: трек,
+   * удалённый вручную в клиенте, возвращается из состояния «уже добавлен».
+   * Вызывается из boot по таймеру; один запрос на TRACKS_TTL.
+   */
+  async function healAdded() {
+    const uid = currentUid();
+    if (!uid || !state?.kind || state.uid !== uid) return false;
+    const added = addedMap();
+    const ids = Object.keys(added);
+    if (!ids.length) return false;
+    let fetched;
+    try {
+      fetched = await fetchPlaylist(uid, state.kind);
+    } catch {
+      return false;
+    }
+    let changed = false;
+    for (const id of ids) {
+      const meta = added[id];
+      if (!verifiable(fetched.tracks, meta)) continue;
+      // -2 (несколько одинаковых) — трек на месте: отметку не трогаем.
+      if (entryIndex(fetched.tracks, meta, catalog?.record?.(id)) === -1) {
+        unmarkAdded(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      tracksCache.at = 0;
+      notify('track-removed');
+    }
+    return changed;
+  }
+
+  /**
+   * Убирает трек из «Yunex Uncensored» на сервере (diff-delete по индексу)
+   * и снимает локальную отметку. Треки, добавленные старой версией без
+   * ugc-id, опознать по составу нельзя — тогда честная ошибка.
+   * @param {{id: string}} input
+   */
+  function removeTrack(input) {
+    const run = async () => {
+      const id = String(input?.id || '');
+      if (!/^\d{1,20}$/.test(id)) return { ok: false, error: 'Некорректный ID трека' };
+      if (!alreadyAdded(id)) {
+        return { ok: true, alreadyRemoved: true, playlistKind: state?.kind || '' };
+      }
+      const uid = currentUid();
+      if (!uid) return { ok: false, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (!state?.kind || state.uid !== uid) {
+        unmarkAdded(id);
+        return { ok: true, alreadyRemoved: true, playlistKind: '' };
+      }
+      const kind = state.kind;
+      const meta = addedMap()[id];
+      const record = catalog?.record?.(id) || input;
+      let fetched;
+      try {
+        fetched = await fetchPlaylist(uid, kind, true);
+      } catch (e) {
+        return { ok: false, error: errorText(e) };
+      }
+      if (!verifiable(fetched.tracks, meta)) {
+        return {
+          ok: false,
+          error: 'Этот трек добавлен старой версией Yunex — уберите его вручную в плейлисте',
+        };
+      }
+      const index = entryIndex(fetched.tracks, meta, record);
+      if (index === -2) {
+        return {
+          ok: false,
+          error: 'В плейлисте несколько одинаковых записей — уберите нужный трек вручную',
+        };
+      }
+      if (index < 0) {
+        // Уже убран вручную в клиенте: локальная отметка просто устарела.
+        unmarkAdded(id);
+        tracksCache.at = 0;
+        notify('track-removed');
+        return { ok: true, alreadyRemoved: true, playlistKind: kind };
+      }
+      // API изменения плейлиста: form-поля kind/revision/diff, diff — JSON-строка операций.
+      const body = new URLSearchParams({
+        kind: String(kind),
+        revision: String(fetched.revision || 1),
+        diff: JSON.stringify([{ op: 'delete', from: index, to: index + 1 }]),
+      });
+      try {
+        await api(`/users/${uid}/playlists/${encodeURIComponent(kind)}/change`, {
+          method: 'POST',
+          body,
+        });
+      } catch (e) {
+        if (e?.status === 404) {
+          clearState('remove-404');
+          return { ok: true, alreadyRemoved: true, playlistKind: '' };
+        }
+        return { ok: false, error: errorText(e) };
+      }
+      unmarkAdded(id);
+      tracksCache.at = 0;
+      notify('track-removed');
+      return { ok: true, removed: true, playlistKind: kind };
+    };
+    const task = queue.then(run, run).catch((e) => ({ ok: false, error: errorText(e) }));
+    queue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  async function download(url) {
+    // input.url приходит от вызывающего: без allowlist-проверки сюда мог бы
+    // уехать любой адрес. Каталог свою проверку уже делает — это второй рубеж.
+    if (!audioUrl(url)) throw new Error('Недопустимый адрес аудио');
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl
+      ? setTimeout(() => {
+          try {
+            ctrl.abort();
+          } catch {
+            /* уже завершено */
+          }
+        }, DOWNLOAD_TIMEOUT_MS)
+      : 0;
+    const timeoutError = () => new Error('Загрузка восстановленной версии прервана по таймауту');
+    try {
+      const res = await fetchImpl(url, {
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        signal: ctrl?.signal,
+      });
+      if (!res.ok) throw new Error('Не удалось скачать восстановленную версию');
+      const size = Number(res.headers.get('content-length')) || 0;
+      if (size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
+      // Тело читаем потоково с пределом: res.blob() без content-length мог
+      // скачать файл любого размера в память, а без таймаута — зависнуть
+      // навсегда вместе со всей очередью добавления.
+      if (typeof res.body?.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value?.length || 0;
+            if (total > MAX_FILE) {
+              try {
+                await reader.cancel();
+              } catch {
+                /* тело уже закрыто */
+              }
+              throw new Error('Файл слишком большой для загрузки');
+            }
+            if (value) chunks.push(value);
+          }
+        } catch (e) {
+          if (e?.name === 'AbortError') throw timeoutError();
+          throw e;
+        }
+        if (!total) throw new Error('Пустой аудиофайл');
+        return new Blob(chunks, {
+          type: res.headers.get('content-type') || 'audio/mpeg',
+        });
+      }
+      const blob = await res.blob();
+      if (!blob.size) throw new Error('Пустой аудиофайл');
+      if (blob.size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
+      return blob;
+    } catch (e) {
+      if (e?.name === 'AbortError') throw timeoutError();
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function uploadTrack(uid, kind, record, blob) {
+    // Готовый Blob (предзагрузка вызывающим параллельно со сбором списка)
+    // пропускает повторное скачивание внутри очереди.
+    const fileBlob = blob || (await download(record.url));
     const name = safeName(record);
     const query = new URLSearchParams({
       uid: String(uid),
@@ -492,7 +808,7 @@ export function createPlaylist(options) {
       );
     }
     const form = new FormData();
-    form.append('file', blob, name);
+    form.append('file', fileBlob, name);
     const res = await fetchImpl(target, {
       method: 'POST',
       body: form,
@@ -506,13 +822,24 @@ export function createPlaylist(options) {
 
   /**
    * Добавляет восстановленную версию трека в «Yunex Uncensored».
-   * @param {{id: string, title?: string, artists?: string, url?: string}} input
+   * @param {{id: string, title?: string, artists?: string, url?: string, blob?: Blob}} input
+   *   blob — предварительно скачанный вызывающим файл (параллельная
+   *   предзагрузка при массовом добавлении); без него файл качается здесь.
    */
   function addTrack(input) {
     const run = async () => {
       const id = String(input?.id || '');
       if (!/^\d{1,20}$/.test(id)) return { ok: false, error: 'Некорректный ID трека' };
       const record = catalog?.record?.(id) || input;
+      // Предзагруженный Blob принимаем только целиком (duck-typing: чужой
+      // объект сюда не должен просочиться, размер и slice обязательны).
+      const blob =
+        input?.blob &&
+        typeof input.blob === 'object' &&
+        Number(input.blob.size) > 0 &&
+        typeof input.blob.slice === 'function'
+          ? input.blob
+          : null;
       let url = input?.url || record?.url;
       if (!url && catalog?.url) {
         try {
@@ -521,7 +848,7 @@ export function createPlaylist(options) {
           /* адрес восстановленной версии недоступен */
         }
       }
-      if (!url) return { ok: false, error: 'Нет восстановленной версии для этого трека' };
+      if (!url && !blob) return { ok: false, error: 'Нет восстановленной версии для этого трека' };
       if (alreadyAdded(id)) {
         return { ok: true, duplicate: true, playlistKind: state?.kind || '', trackId: '' };
       }
@@ -529,22 +856,102 @@ export function createPlaylist(options) {
       if (!uid) return { ok: false, error: 'Нужно войти в аккаунт Яндекс Музыки' };
       let kind = await ensure();
       try {
-        const result = await uploadTrack(uid, kind, { ...record, id, url });
-        markAdded(id);
+        const result = await uploadTrack(uid, kind, { ...record, id, url }, blob);
+        markAdded(id, result);
         return { ok: true, playlistKind: kind, ...result };
       } catch (e) {
         // Плейлист мог быть удалён между проверкой и загрузкой.
         if (e?.status === 404) {
           clearState('upload-404');
           kind = await ensure(true);
-          const result = await uploadTrack(uid, kind, { ...record, id, url });
-          markAdded(id);
+          const result = await uploadTrack(uid, kind, { ...record, id, url }, blob);
+          markAdded(id, result);
           return { ok: true, playlistKind: kind, ...result };
         }
         throw e;
       }
     };
     const task = queue.then(run, run).catch((e) => ({ ok: false, error: errorText(e) }));
+    queue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  /** Полностью сбрасывает локальные отметки «уже добавлен». */
+  function clearAddedMarks() {
+    try {
+      storage?.removeItem(ADDED_KEY);
+    } catch {
+      /* не критично */
+    }
+    addedCacheRaw = null;
+    addedCacheMap = null;
+  }
+
+  /**
+   * Удаляет ВЕСЬ состав «Yunex Uncensored» на сервере (включая треки,
+   * добавленные старой версией без локальных отметок) и сбрасывает отметки.
+   * Удаление идёт чанками с головы списка с перечитыванием состава и
+   * revision после каждого запроса: индексы после удаления сдвигаются,
+   * а revision сервер требует актуальную. Сам плейлист не удаляется.
+   */
+  function clearAll() {
+    const run = async () => {
+      const uid = currentUid();
+      if (!uid) return { ok: false, removed: 0, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (!state?.kind || state.uid !== uid) {
+        clearAddedMarks();
+        return { ok: true, removed: 0, playlistKind: '' };
+      }
+      const kind = state.kind;
+      const CHUNK = 100;
+      let removed = 0;
+      let prevCount = Infinity;
+      try {
+        for (let iter = 0; iter < 1000; iter++) {
+          const fetched = await fetchPlaylist(uid, kind, true);
+          const total = fetched.tracks.length;
+          if (!total) break;
+          if (total >= prevCount) {
+            return { ok: false, removed, error: 'Сервер не уменьшил состав плейлиста' };
+          }
+          prevCount = total;
+          const to = Math.min(total, CHUNK);
+          const body = new URLSearchParams({
+            kind: String(kind),
+            revision: String(fetched.revision || 1),
+            diff: JSON.stringify([{ op: 'delete', from: 0, to }]),
+          });
+          try {
+            await api(`/users/${uid}/playlists/${encodeURIComponent(kind)}/change`, {
+              method: 'POST',
+              body,
+            });
+          } catch (e) {
+            if (/** @type {any} */ (e)?.status === 404) {
+              clearState('clear-404');
+              return { ok: true, removed, playlistKind: '' };
+            }
+            return { ok: false, removed, error: errorText(e) };
+          }
+          removed += to;
+          tracksCache.at = 0;
+        }
+      } catch (e) {
+        return { ok: false, removed, error: errorText(e) };
+      }
+      clearAddedMarks();
+      tracksCache.at = 0;
+      notify('track-removed');
+      return { ok: true, removed, playlistKind: kind };
+    };
+    const task = queue.then(run, run).catch((e) => ({
+      ok: false,
+      removed: 0,
+      error: errorText(e),
+    }));
     queue = task.then(
       () => undefined,
       () => undefined,
@@ -566,7 +973,12 @@ export function createPlaylist(options) {
     ensure,
     sync,
     addTrack,
+    removeTrack,
+    clearAll,
+    healAdded,
     has: alreadyAdded,
+    addedIds,
+    downloadBlob: download,
     status,
     applyExternal,
     onChange,

@@ -53,10 +53,19 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn load(file: PathBuf) -> Self {
-        let values = fs::read_to_string(&file)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-            .unwrap_or_default();
+        let values = match fs::read_to_string(&file) {
+            Ok(raw) => match serde_json::from_str::<AppSettings>(&raw) {
+                Ok(values) => values,
+                Err(_) => {
+                    // Битый файл не затираем молча следующим save():
+                    // оригинал уходит в settings.json.bak.
+                    let backup = file.with_extension("json.bak");
+                    let _ = fs::write(&backup, &raw);
+                    AppSettings::default()
+                }
+            },
+            Err(_) => AppSettings::default(),
+        };
         Self { file, values }
     }
 
@@ -146,4 +155,44 @@ pub fn apply_autostart(enabled: bool, exe: &Path) {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let _ = cmd.output();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppSettings, SettingsStore};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn temp_settings_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("yunex-settings-test-{}-{}-{}", tag, std::process::id(), nanos));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("settings.json")
+    }
+
+    #[test]
+    fn load_corrupt_file_keeps_backup_and_uses_defaults() {
+        let file = temp_settings_path("corrupt");
+        fs::write(&file, "{битый json").expect("write corrupt");
+        let store = SettingsStore::load(file.clone());
+        assert_eq!(store.all().hotkey, AppSettings::default().hotkey);
+        let backup = file.with_extension("json.bak");
+        assert_eq!(
+            fs::read_to_string(&backup).expect("backup exists"),
+            "{битый json"
+        );
+        let _ = fs::remove_dir_all(file.parent().expect("dir"));
+    }
+
+    #[test]
+    fn load_missing_file_uses_defaults_without_backup() {
+        let file = temp_settings_path("missing");
+        let store = SettingsStore::load(file.clone());
+        assert_eq!(store.all().hotkey, AppSettings::default().hotkey);
+        assert!(!file.with_extension("json.bak").exists());
+        let _ = fs::remove_dir_all(file.parent().expect("dir"));
+    }
 }

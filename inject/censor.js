@@ -61,6 +61,27 @@ const ICONS = {
 };
 
 /**
+ * Кнопка скачивания строки («Скачать» в aria-label/title). На странице
+ * «Мне нравится» название трека не ссылка — якорь только у обложки без
+ * текста, поэтому обычный путь бейджа там не срабатывает; ⚡ ставится
+ * сразу справа от этой кнопки.
+ */
+export function findDownloadButton(row) {
+  const btns = row?.querySelectorAll ? [...row.querySelectorAll('button, [role="button"], a')] : [];
+  return (
+    btns.find((b) =>
+      /скачать|загруз|download/i.test(
+        b.getAttribute?.('aria-label') ||
+          b.getAttribute?.('title') ||
+          b.getAttribute?.('data-test-id') ||
+          b.textContent ||
+          '',
+      ),
+    ) || null
+  );
+}
+
+/**
  * @param {{catalog: any, settings: any, playlist: any, player?: any, native?: any,
  *   document?: Document, onStatus?: (text: string, error?: boolean) => void,
  *   log?: Function}} options
@@ -140,13 +161,14 @@ export function createCensor(options) {
     button.innerHTML = ICONS[icon];
     const label =
       state === 'added'
-        ? 'Уже в плейлисте Yunex Uncensored'
+        ? 'В плейлисте Yunex Uncensored — нажмите, чтобы убрать'
         : state === 'error'
           ? 'Не удалось добавить — нажмите, чтобы повторить'
           : 'Цензурная версия — добавить в Yunex Uncensored';
     button.setAttribute('aria-label', label);
     button.title = label;
-    button.disabled = state === 'added';
+    // ✓ кликабельна: повторный клик убирает трек из плейлиста (F3).
+    button.disabled = false;
   }
 
   /** Состояние значка по данным плейлиста: одинаковое во всех местах. */
@@ -199,6 +221,29 @@ export function createCensor(options) {
     }
   }
 
+  /** Клик по ✓: убирает трек из Yunex Uncensored и возвращает значок в ⚡. */
+  async function remove(id) {
+    if (states.get(id) === 'busy') return;
+    if (typeof playlist.removeTrack !== 'function') {
+      onStatus('Удаление из плейлиста пока недоступно', true);
+      return;
+    }
+    states.set(id, 'busy');
+    refreshTrack(id);
+    onStatus('Убираем трек из Yunex Uncensored…');
+    const result = await playlist.removeTrack({ id });
+    if (result?.ok) {
+      states.delete(id);
+      refreshTrack(id);
+      onStatus('Убрано из Yunex Uncensored');
+    } else {
+      states.set(id, 'error');
+      refreshTrack(id);
+      onStatus(result?.error || 'Не удалось убрать трек', true);
+      log('badge remove failed', id, result?.error || '');
+    }
+  }
+
   /**
    * @param {string} id
    */
@@ -215,7 +260,8 @@ export function createCensor(options) {
       (event) => {
         event.preventDefault();
         event.stopPropagation();
-        add(id);
+        if (stateFor(id) === 'added') remove(id);
+        else add(id);
       },
       true,
     );
@@ -227,11 +273,35 @@ export function createCensor(options) {
    * название, исполнители), а кнопка нужна одна.
    */
   function rowOf(anchor) {
-    return (
-      anchor.closest(
-        '[class*="CommonTrack_root"], [class*="Track_root"], [class*="track_root"], li, [role="listitem"]',
-      ) || anchor.parentElement
-    );
+    const sel =
+      '[class*="CommonTrack_root"], [class*="Track_root"], [class*="track_root"], li, [role="listitem"]';
+    // Кандидаты в строку — подходящие предки снизу вверх до контейнера списка.
+    // Самый высокий брать нельзя: в каруселях несколько строк лежат в одном
+    // LI, и метка на LI стиралась соседними треками (бейджи пропадали).
+    // Ближайший тоже нельзя: обёртка обложки вида Track_root__cover матчится
+    // по подстроке, но самой строки в ней нет. Поэтому: первый кандидат
+    // с кнопкой скачивания, иначе первый с кнопками и текстовой ссылкой
+    // на трек, иначе ближайший.
+    const candidates = [];
+    let el = anchor.parentElement;
+    for (let i = 0; el && i < 12; i++) {
+      if (el.matches?.(sel)) candidates.push(el);
+      const tag = el.tagName;
+      if (tag === 'UL' || tag === 'OL' || el.getAttribute?.('role') === 'list') break;
+      el = el.parentElement;
+    }
+    if (!candidates.length) return anchor.closest?.(sel) || anchor.parentElement;
+    for (const cand of candidates) {
+      if (findDownloadButton(cand)?.parentElement) return cand;
+    }
+    for (const cand of candidates) {
+      if (!cand.querySelector?.('button')) continue;
+      const links = cand.querySelectorAll?.(
+        'a[href*="/track/"], a[href*="trackId="], a[href*="track-id="]',
+      );
+      if (links && [...links].some((a) => a.textContent?.trim())) return cand;
+    }
+    return candidates[0];
   }
 
   /** Снять метку и кнопку со строки (при переиспользовании узла списком). */
@@ -316,6 +386,8 @@ export function createCensor(options) {
     // В плеер-баре значок рисует scanPlayerBar (молния), а не строковый
     // вариант: иначе в баре оказывались две метки рядом.
     const bar = playerBar();
+    /** Строки без кнопки скачивания: второй проход после цикла. */
+    const pending = [];
     for (const anchor of anchors) {
       if (bar && bar.contains(anchor)) continue;
       const id = idOf(anchor);
@@ -323,15 +395,45 @@ export function createCensor(options) {
       if (!row) continue;
       const marked = row.getAttribute(TRACK_MARK);
       // Строка могла быть переиспользована под другой трек — метку обновляем.
-      if (marked && marked === id) continue;
-      if (marked) clearRow(row);
+      // Бейдж мог снести ре-рендер виртуализированного списка при сохранении
+      // атрибута строки — тогда ставим заново, а не пропускаем строку навсегда.
+      if (marked && marked === id) {
+        const existing = row.querySelector(`.${BADGE_CLASS}`);
+        if (existing && buttons.has(existing)) continue;
+        clearRow(row);
+      } else if (marked) {
+        clearRow(row);
+      }
       if (!id || !catalog.has(id)) continue;
-      // Обложка — ссылка без текста; метка должна стоять у названия.
-      if (!anchor.textContent.trim()) continue;
-      // Ставим кнопку перед ссылкой на трек — рядом с названием, не поверх UI.
-      const button = createBadge(id);
-      anchor.parentElement?.insertBefore(button, anchor);
-      row.setAttribute(TRACK_MARK, id);
+      if (!anchor.textContent.trim()) {
+        // Ссылка без текста (обложка): у названия ссылки может не быть
+        // («Мне нравится»). Ставим ⚡ справа от кнопки скачивания строки.
+        // Кнопки пока нет (может появиться при наведении) — не помечаем:
+        // второй проход ниже поставит ⚡ у обложки, если строку за это
+        // время не обработает ссылка с названием.
+        const dl = findDownloadButton(row);
+        if (!dl?.parentElement) {
+          pending.push({ anchor, row, id });
+          continue;
+        }
+        const button = createBadge(id);
+        dl.parentElement.insertBefore(button, dl.nextSibling || null);
+        row.setAttribute(TRACK_MARK, id);
+        buttons.add(button);
+      } else {
+        // Ставим кнопку перед ссылкой на трек — рядом с названием, не поверх UI.
+        const button = createBadge(id);
+        anchor.parentElement?.insertBefore(button, anchor);
+        row.setAttribute(TRACK_MARK, id);
+        buttons.add(button);
+      }
+    }
+    // «Мне нравится» без download-кнопки в строке: иначе ⚡ негде ставить.
+    for (const { anchor: a2, row: r2, id: id2 } of pending) {
+      if (r2.getAttribute(TRACK_MARK) || !a2.parentElement) continue;
+      const button = createBadge(id2);
+      a2.parentElement.insertBefore(button, a2.nextSibling || null);
+      r2.setAttribute(TRACK_MARK, id2);
       buttons.add(button);
     }
     scanPlayerBar();
@@ -375,6 +477,13 @@ export function createCensor(options) {
     }, 2500);
     catalog.onChange?.(() => schedule(0));
     playlist?.onChange?.((reason) => {
+      // Конкретный трек убрали из плейлиста (клик по ✓, панель, самолечение):
+      // его состояние «added» устарело, остальные значки пересчитаются по has().
+      if (reason === 'track-removed') {
+        states.clear();
+        refreshAll();
+        return;
+      }
       // Плейлист удалён вручную: прежние «✓» относятся к несуществующему
       // плейлисту, а кнопки в состоянии added заблокированы. Снимаем метки и
       // пересканируем, чтобы треки снова можно было добавить.

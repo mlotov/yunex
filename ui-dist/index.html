@@ -474,6 +474,7 @@
         <div class="line"><span>Версия клиента</span><b id="s-client-version">—</b></div>
         <div class="line"><span>База</span><b id="s-catalog">—</b></div>
         <div class="line"><span>Yunex Uncensored</span><b id="s-playlist">не создан</b></div>
+        <div class="line"><span>Исключения антицензуры</span><b id="s-excluded">0</b></div>
         <div id="client-missing" hidden>
           <div class="btn-row" style="margin: 8px 0 4px">
             <button class="btn primary" id="download-client">Скачать Яндекс Музыку</button>
@@ -587,6 +588,7 @@
         $('s-client-version').textContent = status.version || '—';
         $('s-catalog').textContent = status.catalog || '—';
         $('s-playlist').textContent = status.playlistKind || 'не создан';
+        $('s-excluded').textContent = String(status.excludedCount || 0);
         $('s-version').textContent = payload.version || '—';
         setSwitch('opt-start-client', settings.startClientWithApp);
         setSwitch('opt-auto-start', settings.autoStart);

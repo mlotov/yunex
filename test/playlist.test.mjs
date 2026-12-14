@@ -79,7 +79,10 @@ function environment({ createStatus = 200, existing = [] } = {}) {
       assert.ok(init.body instanceof FormData, 'файл уходит через FormData');
       return reply({});
     }
-    if (text === 'https://cdn.example/track.mp3') {
+    if (
+      text ===
+      'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3'
+    ) {
       return reply('audio', { headers: { 'content-length': '11' } });
     }
     return reply({}, { status: 404 });
@@ -89,7 +92,7 @@ function environment({ createStatus = 200, existing = [] } = {}) {
       id,
       title: 'Трек',
       artists: 'Артист',
-      url: 'https://cdn.example/track.mp3',
+      url: 'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3',
     }),
   };
   return { storage, document, fetchImpl, catalog, calls };
@@ -238,4 +241,322 @@ test('playlist: удаление на сервере сразу сообщает
 
   assert.deepEqual(events, ['removed'], 'интерфейс должен узнать об удалении');
   assert.equal(playlist.status().kind, '');
+});
+
+/** Среда с готовым плейлистом и составом на «сервере» для remove/heal. */
+function removalEnvironment({ tracks = [], added = {}, revision = 3 } = {}) {
+  const storage = memoryStorage({
+    ymUid: JSON.stringify({ value: 12345 }),
+    oauth: JSON.stringify({ value: 'test-token' }),
+  });
+  storage.setItem(
+    'ymu:uncensored:playlist:v1',
+    JSON.stringify({ uid: 12345, kind: 1000, cover: true, updated: Date.now() }),
+  );
+  storage.setItem('ymu:uncensored:added:v1', JSON.stringify(added));
+  const calls = { change: [], getPlaylist: 0 };
+  const document = { createElement: () => fakeCanvas() };
+  const fetchImpl = async (url, init = {}) => {
+    const text = String(url);
+    if (text.endsWith('/playlists/1000/change')) {
+      calls.change.push(init.body);
+      return reply({ result: { success: true } });
+    }
+    if (text.endsWith('/playlists/1000')) {
+      calls.getPlaylist += 1;
+      return reply({ result: { kind: 1000, revision, tracks } });
+    }
+    if (text.includes('/playlists/list')) {
+      return reply({ result: [{ kind: 1000, title: 'Yunex Uncensored' }] });
+    }
+    return reply({}, { status: 404 });
+  };
+  const catalog = {
+    record: (id) => ({
+      id,
+      title: 'Трек',
+      artists: 'Артист',
+      url: 'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3',
+    }),
+  };
+  return { storage, document, fetchImpl, catalog, calls };
+}
+
+test('playlist: removeTrack удаляет запись по ugc-id и снимает метку', async () => {
+  const env = removalEnvironment({
+    tracks: [
+      { id: 777, albumId: 0 },
+      { id: 888, albumId: 0 },
+    ],
+    added: { 111: { ts: Date.now(), trackId: '777', name: 'Артист — Трек.mp3' } },
+  });
+  const playlist = createPlaylist(env);
+  const events = [];
+  playlist.onChange((reason) => events.push(reason));
+  assert.equal(playlist.has('111'), true);
+  assert.deepEqual(playlist.addedIds(), ['111']);
+
+  const result = await playlist.removeTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.equal(result.removed, true);
+  assert.equal(env.calls.change.length, 1);
+  const body = env.calls.change[0];
+  assert.equal(body.get('kind'), '1000');
+  assert.equal(body.get('revision'), '3');
+  assert.deepEqual(JSON.parse(body.get('diff')), [{ op: 'delete', from: 0, to: 1 }]);
+  assert.equal(playlist.has('111'), false, 'метка снята — значок снова ⚡');
+  assert.ok(events.includes('track-removed'));
+});
+
+test('playlist: removeTrack трека старой версии без ugc-id честно отказывается', async () => {
+  const env = removalEnvironment({
+    tracks: [{ id: 777, albumId: 0 }],
+    added: { 111: Date.now() },
+  });
+  const playlist = createPlaylist(env);
+  const result = await playlist.removeTrack({ id: '111' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /старой версией/);
+  assert.equal(env.calls.change.length, 0, 'на сервер ничего не уходит вслепую');
+  assert.equal(playlist.has('111'), true, 'метка остаётся до ручного удаления');
+});
+
+test('playlist: removeTrack уже убранного вручную трека просто снимает метку', async () => {
+  const env = removalEnvironment({
+    tracks: [{ id: 777, albumId: 0 }],
+    added: { 111: { ts: Date.now(), trackId: '999', name: 'Артист — Трек.mp3' } },
+  });
+  const playlist = createPlaylist(env);
+  const result = await playlist.removeTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.equal(result.alreadyRemoved, true);
+  assert.equal(env.calls.change.length, 0);
+  assert.equal(playlist.has('111'), false);
+});
+
+test('playlist: removeTrack не удаляет по одному названию и при неоднозначном совпадении', async () => {
+  // Совпадение только по названию трека (без артиста) — чужой трек с тем
+  // же именем удалять нельзя: на сервер ничего не уходит.
+  const byTitle = removalEnvironment({
+    tracks: [{ id: 777, title: 'Трек' }],
+    added: { 111: { ts: Date.now(), trackId: '', name: '' } },
+  });
+  const p1 = createPlaylist(byTitle);
+  const r1 = await p1.removeTrack({ id: '111' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.alreadyRemoved, true);
+  assert.equal(byTitle.calls.change.length, 0);
+
+  // Два одинаковых «Артист — Трек» — неоднозначно: честный отказ, метка
+  // остаётся (трек на месте), на сервер ничего не уходит.
+  const ambiguous = removalEnvironment({
+    tracks: [
+      { id: 777, title: 'Артист — Трек' },
+      { id: 888, title: 'Артист — Трек' },
+    ],
+    added: { 111: { ts: Date.now(), trackId: '', name: 'Артист — Трек.mp3' } },
+  });
+  const p2 = createPlaylist(ambiguous);
+  const r2 = await p2.removeTrack({ id: '111' });
+  assert.equal(r2.ok, false);
+  assert.match(r2.error, /несколько одинаковых/);
+  assert.equal(ambiguous.calls.change.length, 0);
+  assert.equal(p2.has('111'), true, 'метка не снимается: трек в плейлисте есть');
+});
+
+test('playlist: addTrack отклоняет URL аудио вне allowlist', async () => {
+  const env = removalEnvironment({ tracks: [], added: {} });
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({ id: '111', url: 'https://evil.example/x.mp3' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Недопустимый адрес аудио/);
+  assert.equal(env.calls.change.length, 0);
+});
+
+test('playlist: healAdded снимает метки треков, убранных вручную в клиенте', async () => {
+  const now = Date.now();
+  const env = removalEnvironment({
+    tracks: [{ id: 777, albumId: 0 }],
+    added: {
+      111: { ts: now, trackId: '777', name: 'Артист — Трек.mp3' },
+      222: { ts: now, trackId: '999', name: 'Артист — Другой.mp3' },
+      333: now,
+    },
+  });
+  const playlist = createPlaylist(env);
+  const changed = await playlist.healAdded();
+  assert.equal(changed, true);
+  assert.equal(playlist.has('111'), true, 'присутствующий трек остаётся отмеченным');
+  assert.equal(playlist.has('222'), false, 'убранный вручную — метка снята');
+  assert.equal(playlist.has('333'), true, 'старая запись без ugc-id не тронута вслепую');
+});
+
+test('playlist: healAdded не снимает метку при двух одинаковых записях', async () => {
+  const now = Date.now();
+  const env = removalEnvironment({
+    tracks: [
+      { id: 777, title: 'Артист — Трек' },
+      { id: 888, title: 'Артист — Трек' },
+    ],
+    added: { 111: { ts: now, trackId: '', name: 'Артист — Трек.mp3' } },
+  });
+  const playlist = createPlaylist(env);
+  const changed = await playlist.healAdded();
+  assert.equal(changed, false, 'неоднозначность — не отсутствие трека');
+  assert.equal(playlist.has('111'), true);
+});
+
+test('playlist: download читает поток с пределом и таймаутом, а не blob() целиком', async () => {
+  const env = environment();
+  const audioUrl =
+    'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3';
+  let seenSignal = null;
+  let cancelled = false;
+  const orig = env.fetchImpl;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url) === audioUrl) {
+      seenSignal = init.signal || null;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            // Фейковый кусок больше лимита: читатель обязан отменить чтение
+            // и бросить «слишком большой», не накапливая тело.
+            read: async () => ({ done: false, value: { length: 200 * 1024 * 1024 } }),
+            cancel: async () => {
+              cancelled = true;
+            },
+          }),
+        },
+      };
+    }
+    return orig(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({ id: '111' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Файл слишком большой/);
+  assert.equal(cancelled, true, 'чтение отменено при превышении лимита');
+  assert.ok(seenSignal instanceof AbortSignal, 'fetch получает сигнал таймаута');
+  assert.equal(env.calls.uploadUrl, 0, 'файл не уходит в загрузку');
+});
+
+/** Среда с мутируемым составом «сервера» для clearAll. */
+function clearEnvironment(trackCount = 250) {
+  const storage = memoryStorage({
+    ymUid: JSON.stringify({ value: 12345 }),
+    oauth: JSON.stringify({ value: 'test-token' }),
+  });
+  storage.setItem(
+    'ymu:uncensored:playlist:v1',
+    JSON.stringify({ uid: 12345, kind: 1000, cover: true, updated: Date.now() }),
+  );
+  storage.setItem(
+    'ymu:uncensored:added:v1',
+    JSON.stringify({
+      111: { ts: Date.now(), trackId: '777', name: 'Артист — Трек.mp3' },
+      222: { ts: Date.now(), trackId: '888', name: 'Артист — Другой.mp3' },
+    }),
+  );
+  const state = {
+    revision: 5,
+    tracks: Array.from({ length: trackCount }, (_, i) => ({ id: 9000 + i, title: 'T' + i })),
+  };
+  const calls = { change: [], getPlaylist: 0 };
+  const document = { createElement: () => fakeCanvas() };
+  const fetchImpl = async (url, init = {}) => {
+    const text = String(url);
+    if (text.endsWith('/playlists/1000/change')) {
+      const diff = JSON.parse(init.body.get('diff'));
+      assert.equal(init.body.get('revision'), String(state.revision), 'revision всегда свежий');
+      for (const op of diff) {
+        if (op.op === 'delete') state.tracks.splice(op.from, op.to - op.from);
+      }
+      state.revision++;
+      calls.change.push(diff);
+      return reply({ result: { success: true } });
+    }
+    if (text.endsWith('/playlists/1000')) {
+      calls.getPlaylist += 1;
+      return reply({ result: { kind: 1000, revision: state.revision, tracks: [...state.tracks] } });
+    }
+    if (text.includes('/playlists/list')) {
+      return reply({ result: [{ kind: 1000, title: 'Yunex Uncensored' }] });
+    }
+    return reply({}, { status: 404 });
+  };
+  const catalog = {
+    record: (id) => ({
+      id,
+      title: 'Трек',
+      artists: 'Артист',
+      url: 'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3',
+    }),
+  };
+  return { storage, document, fetchImpl, catalog, calls, state };
+}
+
+test('playlist: clearAll удаляет весь состав чанками и сбрасывает отметки', async () => {
+  const env = clearEnvironment(250);
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.has('111'), true);
+  const events = [];
+  playlist.onChange((reason) => events.push(reason));
+
+  const result = await playlist.clearAll();
+  assert.equal(result.ok, true);
+  assert.equal(result.removed, 250);
+  assert.equal(env.state.tracks.length, 0, 'состав на сервере пуст');
+  assert.equal(env.calls.change.length, 3, 'удаление чанками по 100 с головы');
+  assert.deepEqual(env.calls.change[0], [{ op: 'delete', from: 0, to: 100 }]);
+  assert.deepEqual(env.calls.change[2], [{ op: 'delete', from: 0, to: 50 }]);
+  assert.equal(playlist.has('111'), false, 'отметки сброшены');
+  assert.deepEqual(playlist.addedIds(), []);
+  assert.equal(playlist.status().kind, '1000', 'сам плейлист не удаляется');
+  assert.ok(events.includes('track-removed'), 'подписчики уведомлены');
+});
+
+test('playlist: clearAll пустого плейлиста ничего на сервер не отправляет', async () => {
+  const env = clearEnvironment(0);
+  const playlist = createPlaylist(env);
+  const result = await playlist.clearAll();
+  assert.equal(result.ok, true);
+  assert.equal(result.removed, 0);
+  assert.equal(env.calls.change.length, 0);
+  assert.deepEqual(playlist.addedIds(), [], 'устаревшие отметки всё равно сброшены');
+});
+
+test('playlist: clearAll без плейлиста не создаёт его ради очистки', async () => {
+  const env = environment();
+  env.storage.setItem(
+    'ymu:uncensored:added:v1',
+    JSON.stringify({ 111: { ts: Date.now(), trackId: '777', name: 'x.mp3' } }),
+  );
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.has('111'), true);
+  const result = await playlist.clearAll();
+  assert.equal(result.ok, true);
+  assert.equal(result.removed, 0);
+  assert.equal(env.calls.create, 0, 'плейлист не создавался');
+  assert.equal(playlist.has('111'), false, 'отметки сброшены');
+});
+
+test('playlist: addTrack с готовым Blob не скачивает файл повторно', async () => {
+  const env = environment();
+  let audioHits = 0;
+  const orig = env.fetchImpl;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('raw.githubusercontent.com')) audioHits++;
+    return orig(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({
+    id: '111',
+    blob: new Blob(['prefetched-bytes'], { type: 'audio/mpeg' }),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(env.calls.put, 1, 'файл при этом загружен в плейлист');
+  assert.equal(audioHits, 0, 'скачивания не было: Blob взят готовый');
 });

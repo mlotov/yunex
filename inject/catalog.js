@@ -96,6 +96,13 @@ function emptyCache() {
     updated: 0,
     checked: 0,
     error: '',
+    // Счётчики для state()/summary(): считаются один раз в rebuild(),
+    // а не reduce/spread по всем записям на каждый вызов (state() дёргается
+    // из панели каждые ~1,5 с).
+    count: 0,
+    restored: 0,
+    named: 0,
+    ownMatched: 0,
   };
 }
 
@@ -268,28 +275,36 @@ export function createCatalog(options) {
 
   function saveCache() {
     if (!cache) return;
-    try {
-      storage?.setItem(
-        CACHE_KEY,
-        JSON.stringify({
-          version: CACHE_VERSION,
-          updated: cache.updated,
-          error: cache.error,
-          ownState: cache.ownState,
-          sources: cache.sources,
-          legacy: Object.fromEntries(cache.legacy),
-          v2: Object.fromEntries(cache.v2),
-          names: Object.fromEntries(cache.names),
-          ownIndex: cache.ownIndex
-            ? { raw: cache.ownIndex.raw, updated: cache.ownIndex.updated }
-            : null,
-          ownCatalog: cache.ownCatalog
-            ? { raw: cache.ownCatalog.raw, updated: cache.ownCatalog.updated }
-            : null,
-        }),
-      );
-    } catch {
-      /* переполнение localStorage не должно ломать поиск */
+    const buildPayload = (names) =>
+      JSON.stringify({
+        version: CACHE_VERSION,
+        updated: cache.updated,
+        error: cache.error,
+        ownState: cache.ownState,
+        sources: cache.sources,
+        legacy: Object.fromEntries(cache.legacy),
+        v2: Object.fromEntries(cache.v2),
+        names,
+        ownIndex: cache.ownIndex
+          ? { raw: cache.ownIndex.raw, updated: cache.ownIndex.updated }
+          : null,
+        ownCatalog: cache.ownCatalog
+          ? { raw: cache.ownCatalog.raw, updated: cache.ownCatalog.updated }
+          : null,
+      });
+    // Суммарный размер источников может превышать квоту localStorage:
+    // при неудачной записи урезаем справочник названий вдвое и повторяем,
+    // а не теряем кэш целиком молча.
+    let names = Object.fromEntries(cache.names);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        storage?.setItem(CACHE_KEY, buildPayload(names));
+        return;
+      } catch {
+        const size = Object.keys(names).length;
+        if (!size) return;
+        names = Object.fromEntries(Object.entries(names).slice(0, Math.floor(size / 2)));
+      }
     }
   }
 
@@ -299,6 +314,16 @@ export function createCatalog(options) {
     c.entries = mergeOwn(c.fallback, c.ownCatalog);
     c.searchItems = C.buildSearchIndex([...c.entries.values()]);
     syntheticIndex = buildSyntheticIndex(c.entries);
+    c.count = c.entries.size;
+    c.restored = 0;
+    c.named = 0;
+    c.ownMatched = 0;
+    const ownIds = c.ownIndex?.parsed?.ids;
+    for (const r of c.entries.values()) {
+      c.restored += Number(r.synthetic);
+      if (r.title) c.named += 1;
+      if (ownIds?.has(r.id)) c.ownMatched += 1;
+    }
   }
 
   /** Нормализация названия/артиста для сопоставления synthetic ↔ оригинал. */
@@ -383,7 +408,9 @@ export function createCatalog(options) {
   }
 
   async function load(force = false) {
-    if (task) return task;
+    // Принудительная загрузка во время летящей обычной не теряется:
+    // ждём её и повторяем уже force (иначе Refresh молча отдавал текущий кэш).
+    if (task) return force ? task.then(() => load(true)) : task;
     task = (async () => {
       if (!cache) cache = restoreCache() || emptyCache();
       const due = dueSources(force);
@@ -498,13 +525,10 @@ export function createCatalog(options) {
   }
 
   function state() {
-    const restored = cache
-      ? [...cache.entries.values()].reduce((n, r) => n + Number(r.synthetic), 0)
-      : 0;
     return {
       ok: true,
-      count: cache ? cache.entries.size : 0,
-      restored,
+      count: cache?.count || 0,
+      restored: cache?.restored || 0,
       updated: cache?.updated || 0,
       error: cache?.error || '',
       ownState: cache?.ownState || 'unavailable',
@@ -522,23 +546,18 @@ export function createCatalog(options) {
     const on = enabled();
     const cat = on ? (force ? await load(true) : await ensure()) : cache;
     const list = cat ? [...cat.entries.values()] : [];
-    let restored = 0;
-    for (const r of list) restored += Number(r.synthetic);
-    const index = cat?.ownIndex?.parsed;
-    const approved = cat?.ownCatalog?.parsed;
-    const ownMatchedCount = index ? list.reduce((n, r) => n + Number(index.ids.has(r.id)), 0) : 0;
     return {
       ok: true,
       enabled: on,
-      count: list.length,
-      named: list.filter((r) => r.title).length,
-      restored,
+      count: cat?.count || 0,
+      named: cat?.named || 0,
+      restored: cat?.restored || 0,
       updated: cat?.updated || 0,
       error: cat?.error || '',
       ids: on ? list.map((r) => r.id) : [],
-      ownIndexCount: index?.count || 0,
-      ownAudioCount: approved?.size || 0,
-      ownMatchedCount,
+      ownIndexCount: cat?.ownIndex?.parsed?.count || 0,
+      ownAudioCount: cat?.ownCatalog?.parsed?.size || 0,
+      ownMatchedCount: cat?.ownMatched || 0,
       ownState: cat?.ownState || 'unavailable',
     };
   }

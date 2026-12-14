@@ -441,21 +441,164 @@ function searchNorm(v) {
     .slice(0, 320);
 }
 
+/* Транслитерация для поиска: запрос «miyagi» должен находить «Мияги»,
+ * а «мияги» — запись с латинским названием. Работает по уже
+ * нормализованной строке (lowercase, ё→е, пунктуация→пробелы). */
+const LAT_DIGRAPHS = [
+  ['shch', 'щ'],
+  ['sch', 'щ'],
+  ['sh', 'ш'],
+  ['ch', 'ч'],
+  ['zh', 'ж'],
+  ['kh', 'х'],
+  ['ts', 'ц'],
+  ['ya', 'я'],
+  ['yu', 'ю'],
+  ['yo', 'е'],
+  ['ye', 'е'],
+  ['ja', 'я'],
+  ['ju', 'ю'],
+];
+const LAT_SINGLE = {
+  a: 'а',
+  b: 'б',
+  c: 'к',
+  d: 'д',
+  e: 'е',
+  f: 'ф',
+  g: 'г',
+  h: 'х',
+  i: 'и',
+  j: 'й',
+  k: 'к',
+  l: 'л',
+  m: 'м',
+  n: 'н',
+  o: 'о',
+  p: 'п',
+  q: 'к',
+  r: 'р',
+  s: 'с',
+  t: 'т',
+  u: 'у',
+  v: 'в',
+  w: 'в',
+  x: 'кс',
+  z: 'з',
+};
+
+function translitToCyr(v) {
+  const s = searchNorm(v);
+  return s
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => {
+      let out = '';
+      for (let i = 0; i < word.length;) {
+        const rest = word.slice(i);
+        const pair = LAT_DIGRAPHS.find(([lat]) => rest.startsWith(lat));
+        if (pair) {
+          out += pair[1];
+          i += pair[0].length;
+          continue;
+        }
+        const ch = word[i];
+        if (ch === 'y') {
+          const prev = out[out.length - 1] || '';
+          out += i === 0 || /[aeiouаеиоуыэюя]/.test(prev) ? 'й' : 'ы';
+        } else {
+          out += LAT_SINGLE[ch] ?? ch;
+        }
+        i += 1;
+      }
+      return out;
+    })
+    .join(' ');
+}
+
+const CYR_SINGLE = {
+  а: 'a',
+  б: 'b',
+  в: 'v',
+  г: 'g',
+  д: 'd',
+  е: 'e',
+  ж: 'zh',
+  з: 'z',
+  и: 'i',
+  й: 'y',
+  к: 'k',
+  л: 'l',
+  м: 'm',
+  н: 'n',
+  о: 'o',
+  п: 'p',
+  р: 'r',
+  с: 's',
+  т: 't',
+  у: 'u',
+  ф: 'f',
+  х: 'h',
+  ц: 'ts',
+  ч: 'ch',
+  ш: 'sh',
+  щ: 'shch',
+  ы: 'y',
+  э: 'e',
+  ю: 'yu',
+  я: 'ya',
+};
+
+function translitToLat(v) {
+  const s = searchNorm(v);
+  let out = '';
+  for (const ch of s) out += CYR_SINGLE[ch] ?? ch;
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** Расстояние Левенштейна с ранним выходом при превышении лимита. */
+function editDistance(a, b, limit) {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > limit) return limit + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
 function searchIndex(records, query) {
   return searchPrepared(buildSearchIndex(records), query);
 }
 
 /**
  * Нормализованные поля для поиска считаются один раз при сборке каталога,
- * а не при каждом запросе.
+ * а не при каждом запросе. Альтернативные поля (`titleAlt`/`artistAlt`)
+ * содержат транслитерации в обе стороны, чтобы латинский запрос находил
+ * кириллические названия и наоборот.
  * @param {Array<{id:string,title?:string,artists?:string,synthetic?:boolean}>} records
  */
 function buildSearchIndex(records) {
-  return records.map((r) => ({
-    r,
-    title: searchNorm(r.title),
-    artist: searchNorm(r.artists),
-  }));
+  return records.map((r) => {
+    const title = searchNorm(r.title);
+    const artist = searchNorm(r.artists);
+    const titleAlt = [title, translitToCyr(title), translitToLat(title)].join(' ');
+    const artistAlt = [artist, translitToCyr(artist), translitToLat(artist)].join(' ');
+    return {
+      r,
+      title,
+      artist,
+      titleAlt,
+      artistAlt,
+      tokens: (titleAlt + ' ' + artistAlt).split(' ').filter(Boolean),
+    };
+  });
 }
 
 /** Поиск по заранее нормализованным записям (`buildSearchIndex`). */
@@ -463,16 +606,32 @@ function searchPrepared(items, query) {
   const q = searchNorm(query);
   const terms = q.split(' ').filter(Boolean);
   return items
-    .map(({ r, title, artist }) => {
+    .map((item) => {
+      const { r, title, artist } = item;
       if (!q) return r.synthetic && r.title ? { r, score: 1 } : null;
       if (r.id === q) return { r, score: 10000 };
-      const full = title + ' ' + artist;
-      if (!terms.every((t) => full.includes(t))) return null;
-      const score =
+      const titleAlt = item.titleAlt || title;
+      const artistAlt = item.artistAlt || artist;
+      const tokens = item.tokens || (titleAlt + ' ' + artistAlt).split(' ').filter(Boolean);
+      let score =
         (title === q ? 1000 : title.startsWith(q) ? 300 : title.includes(q) ? 100 : 0) +
         (artist === q ? 180 : artist.includes(q) ? 70 : 0) +
-        terms.reduce((s, t) => s + (title.includes(t) ? 10 : 0), 0) +
         (r.synthetic ? 4 : 0);
+      for (const term of terms) {
+        if (title.includes(term)) {
+          score += 10;
+        } else if (artist.includes(term)) {
+          score += 6;
+        } else if (titleAlt.includes(term) || artistAlt.includes(term)) {
+          score += 4;
+        } else {
+          const limit = term.length >= 7 ? 2 : term.length >= 4 ? 1 : 0;
+          const fuzzy =
+            limit > 0 && tokens.some((token) => editDistance(term, token, limit) <= limit);
+          if (!fuzzy) return null;
+          score += 1;
+        }
+      }
       return r.title ? { r, score } : null;
     })
     .filter(Boolean)
@@ -500,4 +659,6 @@ export {
   searchPrepared,
   buildSearchIndex,
   searchNorm,
+  translitToCyr,
+  translitToLat,
 };

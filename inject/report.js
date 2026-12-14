@@ -1,18 +1,32 @@
-/* Пункт «Сообщить о цензуре» в контекстном меню Яндекс Музыки.
+/* Подменю «Yunex» в контекстном меню Яндекс Музыки.
  *
  * Меню ⋯ строки трека, мини-плеера и страницы «Моя волна» — один компонент
- * (`[data-test-id="TRACK_CONTEXT_MENU"]` внутри `[role="menu"]`), поэтому
- * пункт добавляется туда же, первым, со стилями соседних пунктов.
- * Клик собирает название, исполнителя, ID и ссылку на трек и отправляет их
- * приложению Yunex коротким WebSocket-сообщением на heartbeat-сервер;
- * дальше Rust доставляет отчёт в Google-форму разработчика и журнал.
+ * (`[data-test-id="TRACK_CONTEXT_MENU"]` внутри `[role="menu"]`). Все
+ * действия Yunex живут в одном пункте «Yunex» первым в меню: при наведении
+ * на него рядом открывается подменю со стилями соседних пунктов —
+ * «Сообщить о цензуре», «Не подменять этот трек/артиста», «Не та запись»,
+ * «Не играет». Плоский ряд пунктов меню не засоряется.
+ * «Сообщить о цензуре» собирает название, исполнителя, ID и ссылку на трек
+ * и отправляет их приложению Yunex коротким WebSocket-сообщением на
+ * heartbeat-сервер; дальше Rust доставляет отчёт в Google-форму
+ * разработчика и журнал.
  *
  * Удалённые треки (например, в «Мне нравится») кнопки ⋯ не имеют, поэтому
  * Yunex добавляет её сам: клик открывает мини-меню с тем же пунктом.
  * ID у удалённого трека в DOM нет — в отчёт идут название и исполнитель.
+ *
+ * Исключения антицензуры и сообщения о битой записи требуют каталог и
+ * настройки, которые передаёт index.js; без них пункты просто не
+ * добавляются в подменю.
  */
 
+import { audioUrl } from './vendor/core.js';
+
 const REPORT_ITEM_ATTR = 'data-ymu-report-item';
+/** Контейнер подменю «Yunex» (живёт в body, позиционируется fixed). */
+export const YUNEX_SUBMENU_ATTR = 'data-ymu-yunex-submenu';
+/** Задержка скрытия подменю: даёт перейти с пункта «Yunex» на подменю. */
+const SUBMENU_HIDE_DELAY_MS = 250;
 const DELETED_BTN_ATTR = 'data-ymu-report-deleted-btn';
 const DELETED_MENU_ATTR = 'data-ymu-report-deleted-menu';
 const TRIGGER_LABEL = 'Контекстное меню';
@@ -93,6 +107,26 @@ export function buildPayload(rec, pageUrl) {
   };
 }
 
+/**
+ * Сообщение о битой записи: аудио-источник недоступен (`unplayable`) или
+ * под его видом лежит не та запись (`wrong`). Источник идёт в отчёт только
+ * из белого списка аудио-URL, иначе пусто.
+ * @param {'unplayable'|'wrong'} kind
+ */
+export function buildBrokenPayload(kind, rec, pageUrl) {
+  const id = String(rec?.id || '').trim();
+  const sourceUrl = String(rec?.sourceUrl || rec?.url || '');
+  return {
+    type: 'broken-report',
+    kind: kind === 'wrong' ? 'wrong' : 'unplayable',
+    id: /^\d{1,20}$/.test(id) ? id : '',
+    title: clean(rec?.title),
+    artists: clean(rec?.artists),
+    url: sourceUrl && audioUrl(sourceUrl) ? sourceUrl : '',
+    sourcePage: clean(pageUrl, 500),
+  };
+}
+
 /** Похоже ли открытое меню на меню трека (а не альбома/плейлиста/настроек). */
 export function looksLikeTrackMenu(testId, texts) {
   const id = String(testId || '');
@@ -102,6 +136,27 @@ export function looksLikeTrackMenu(testId, texts) {
   let hits = 0;
   for (const phrase of KNOWN_TRACK_MENU_ITEMS) if (set.has(phrase)) hits += 1;
   return hits >= 2;
+}
+
+/**
+ * Позиция подменю «Yunex» рядом с родительским пунктом меню: справа от
+ * пункта, верх — на уровне пункта. У правого края экрана подменю
+ * разворачивается влево, у нижнего — сдвигается вверх, после чего
+ * обе координаты клампятся в viewport. Нулевые размеры viewport
+ * (тесты без окна) — позиция без клампов.
+ */
+export function yunexSubmenuPosition(rect, subWidth, subHeight, viewportWidth, viewportHeight) {
+  const width = Math.max(0, Number(subWidth) || 0);
+  const height = Math.max(0, Number(subHeight) || 0);
+  const viewW = Math.max(0, Number(viewportWidth) || 0);
+  const viewH = Math.max(0, Number(viewportHeight) || 0);
+  let left = (rect?.right || 0) - 2;
+  if (viewW && left + width > viewW - 8) left = (rect?.left || 0) - width + 2;
+  if (viewW) left = Math.max(8, Math.min(left, Math.max(8, viewW - width - 8)));
+  let top = rect?.top || 0;
+  if (viewH && top + height > viewH - 8) top = Math.max(8, viewH - height - 8);
+  if (viewH) top = Math.max(8, Math.min(top, Math.max(8, viewH - height - 8)));
+  return { left, top };
 }
 
 /**
@@ -152,6 +207,59 @@ export function contextFromTrigger(trigger, doc) {
     node = node.parentElement;
   }
   return null;
+}
+
+/**
+ * Контекст «Моей волны» без ссылки на трек: название — элемент
+ * VIBE_PLAYERBAR_TRACK_NAME (или TRACK_TITLE строки), артист — ближайшая
+ * ссылка на артиста в том же контейнере. ID здесь нет — его даёт плеер.
+ */
+export function vibeDomContext(trigger) {
+  let node = trigger || null;
+  for (let depth = 0; depth < 12 && node; depth += 1) {
+    const titleEl =
+      node.querySelector?.('[data-test-id="VIBE_PLAYERBAR_TRACK_NAME"]') ||
+      node.querySelector?.('[data-test-id="TRACK_TITLE"]');
+    const title = clean(titleEl?.textContent);
+    if (title) {
+      const anchors = node.querySelectorAll ? [...node.querySelectorAll('a[href]')] : [];
+      const artists = [
+        ...new Set(
+          anchors
+            .filter((a) => /\/artist/.test(a.getAttribute?.('href') || ''))
+            .map((a) => clean(a.textContent))
+            .filter(Boolean),
+        ),
+      ].join(', ');
+      return { id: '', title, artists, source: 'vibe' };
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/**
+ * Слияние DOM-контекста «Моей волны» с контекстом плеера: ID плеера
+ * принадлежит записи из DOM только при совпадении названия. Иначе меню
+ * открыто для другой записи (очередь волны) — ID не приписываем.
+ */
+export function mergePlayerContext(playerRec, domRec) {
+  if (!domRec?.title) return playerRec || domRec || null;
+  if (!playerRec) return domRec;
+  const sameTitle =
+    domRec.title.toLowerCase() ===
+    String(playerRec.title || '')
+      .trim()
+      .toLowerCase();
+  if (sameTitle) {
+    return {
+      ...playerRec,
+      title: domRec.title || playerRec.title,
+      artists: domRec.artists || playerRec.artists,
+      source: 'vibe',
+    };
+  }
+  return { ...domRec, id: '' };
 }
 
 /**
@@ -206,14 +314,17 @@ export function deletedTrackContext(row) {
 }
 
 /**
- * @param {{native?: any, onStatus?: (text: string, error?: boolean) => void,
- *   document?: Document, window?: any, port?: number, WebSocketImpl?: any,
+ * @param {{native?: any, settings?: any, catalog?: any,
+ *   onStatus?: (text: string, error?: boolean) => void,
+ *   document?: Document, window?: any, port?: number, token?: string, WebSocketImpl?: any,
  *   timeoutMs?: number}} [options]
  */
 export function createReport(options = {}) {
   const doc = options.document ?? globalThis.document;
   const win = options.window ?? globalThis;
   const native = options.native || null;
+  const settings = options.settings || null;
+  const catalog = options.catalog || null;
   const onStatus = typeof options.onStatus === 'function' ? options.onStatus : () => {};
   const timeoutMs = options.timeoutMs ?? 30000;
 
@@ -221,8 +332,11 @@ export function createReport(options = {}) {
   let lastContext = null; // {rec, at}
   let observer = null;
   let deletedMenu = null; // {el, btn, cleanup} — открытое мини-меню удалённого трека
+  let yunexSubmenu = null; // {el, parentBtn, hide, destroy} — подменю «Yunex» в меню ЯМ
 
   const port = () => options.port ?? (win.__YUNEX_HB_PORT__ ? Number(win.__YUNEX_HB_PORT__) : 0);
+  const hbToken = () =>
+    options.token ?? (win.__YUNEX_HB_TOKEN__ ? String(win.__YUNEX_HB_TOKEN__) : '');
 
   function playerContext() {
     try {
@@ -242,14 +356,21 @@ export function createReport(options = {}) {
   }
 
   function capture(trigger) {
-    const rec = contextFromTrigger(trigger, doc) || playerContext();
+    let rec = contextFromTrigger(trigger, doc);
+    if (!rec) rec = mergePlayerContext(playerContext(), vibeDomContext(trigger));
     if (rec) lastContext = { rec, at: Date.now() };
     return rec;
   }
 
   function freshContext() {
-    if (lastContext && Date.now() - lastContext.at < CONTEXT_TTL_MS) return lastContext.rec;
-    return playerContext() || lastContext?.rec || null;
+    const fresh =
+      lastContext && Date.now() - lastContext.at < CONTEXT_TTL_MS ? lastContext.rec : null;
+    if (fresh?.id) return fresh;
+    // Захват без ID («Моя волна» без ссылки): ID доберём из плеера, но
+    // только если название то же — иначе меню открыто не для играющего трека.
+    const merged = mergePlayerContext(playerContext(), fresh);
+    if (merged) return merged;
+    return lastContext?.rec || null;
   }
 
   function sendReport(payload) {
@@ -276,6 +397,10 @@ export function createReport(options = {}) {
       );
       ws.onopen = () => {
         try {
+          // Сервер принимает отчёты только после auth:<token> с этого же
+          // соединения (heartbeat.rs): порядок сообщений сохраняется.
+          const token = hbToken();
+          if (token) ws.send(`auth:${token}`);
           ws.send(JSON.stringify({ type: 'censor-report', ...payload }));
         } catch (e) {
           win.clearTimeout(timer);
@@ -328,6 +453,45 @@ export function createReport(options = {}) {
     }
   }
 
+  /**
+   * Сообщение о битой записи («Не играет» / «Не та запись»). Идёт в ту же
+   * Google-форму, что и цензура, с подписью кнопки в поле «Страница», и в
+   * локальный журнал приложения. Зелёным подтверждаем только доставку
+   * разработчику (ack.delivered === 'google_form'); «только журнал» —
+   * честная ошибка с detail, как в обычном отчёте.
+   * @param {'unplayable'|'wrong'} kind
+   * @param {{id?: string, title?: string, artists?: string, sourceUrl?: string, url?: string}} rec
+   */
+  async function submitBroken(kind, rec) {
+    const sourceUrl =
+      rec?.sourceUrl || (rec?.id && catalog?.record ? catalog.record(rec.id)?.url : '') || rec?.url;
+    const payload = buildBrokenPayload(kind, { ...rec, sourceUrl }, doc.location?.href || '');
+    if (!payload.id && !payload.title) {
+      onStatus('Не удалось определить трек для сообщения о битой записи', true);
+      return;
+    }
+    onStatus('Отправляю сообщение о битой записи…');
+    try {
+      const ack = await sendReport(payload);
+      if (ack.delivered === 'google_form') {
+        onStatus(ack.detail || 'Сообщение о битой записи отправлено разработчику Yunex');
+      } else if (ack.ok && ack.saved) {
+        onStatus(
+          'Не удалось отправить разработчику Yunex — ' +
+            (ack.detail || 'сохранено только в локальный журнал Yunex'),
+          true,
+        );
+      } else {
+        onStatus(
+          'Не удалось сохранить сообщение о битой записи: ' + (ack.detail || 'ошибка'),
+          true,
+        );
+      }
+    } catch (e) {
+      onStatus('Не удалось отправить сообщение о битой записи: ' + (e?.message || e), true);
+    }
+  }
+
   function closeMenu() {
     try {
       doc.dispatchEvent(
@@ -347,14 +511,230 @@ export function createReport(options = {}) {
     const problemItem = items.find((n) => clean(n.textContent) === 'Сообщить о проблеме');
     const ref = problemItem || items[0];
     if (!ref) return;
-    const btn = doc.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('role', 'menuitem');
-    btn.setAttribute(REPORT_ITEM_ATTR, '1');
-    if (ref.className) btn.className = ref.className;
+
+    // Подменю «Yunex»: в само меню ЯМ вставляется один родительский пункт,
+    // а пункты действий живут в плавающей панели в body — меню может
+    // обрезать содержимое (overflow), вне его fixed-позиция считается от
+    // viewport. Панель уничтожается при закрытии меню (scan/stop/выбор
+    // пункта), скрывается (display:none) при уходе указателя/фокуса.
+    if (yunexSubmenu) {
+      try {
+        yunexSubmenu.destroy();
+      } catch {
+        /* уже уничтожено */
+      }
+      yunexSubmenu = null;
+    }
+    const submenu = doc.createElement('div');
+    submenu.setAttribute('role', 'menu');
+    submenu.setAttribute(YUNEX_SUBMENU_ATTR, '1');
+    submenu.style.cssText =
+      'position:fixed;z-index:2147483647;display:none;' +
+      'min-width:280px;max-width:min(360px, calc(100vw - 16px));' +
+      'background:rgba(26,26,26,0.96);backdrop-filter:blur(16px);' +
+      'border:1px solid rgba(255,255,255,0.12);border-radius:14px;padding:6px;' +
+      'box-shadow:0 12px 32px rgba(0,0,0,0.5);font-family:inherit;';
+    (doc.body || doc.documentElement)?.appendChild?.(submenu);
+
+    let hideTimer = null;
+    let parentBtn = null;
+    const cancelHide = () => {
+      if (hideTimer) {
+        win.clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+    const hideSubmenu = () => {
+      cancelHide();
+      submenu.style.display = 'none';
+      if (parentBtn) parentBtn.setAttribute('aria-expanded', 'false');
+    };
+    const scheduleHide = () => {
+      cancelHide();
+      hideTimer = win.setTimeout(hideSubmenu, SUBMENU_HIDE_DELAY_MS);
+    };
+    const onDocPointerDown = (e) => {
+      if (parentBtn && !parentBtn.contains?.(e.target) && !submenu.contains?.(e.target)) {
+        hideSubmenu();
+      }
+    };
+    const onWinShift = () => hideSubmenu();
+    const destroySubmenu = () => {
+      cancelHide();
+      doc.removeEventListener?.('pointerdown', onDocPointerDown, true);
+      win.removeEventListener?.('scroll', onWinShift, true);
+      win.removeEventListener?.('resize', onWinShift, true);
+      if (yunexSubmenu?.el === submenu) yunexSubmenu = null;
+      try {
+        submenu.remove();
+      } catch {
+        /* уже удалено */
+      }
+    };
+    const showSubmenu = () => {
+      if (!parentBtn) return;
+      cancelHide();
+      submenu.style.display = 'block';
+      const rect = parentBtn.getBoundingClientRect?.() || {
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
+      };
+      const pos = yunexSubmenuPosition(
+        rect,
+        submenu.offsetWidth || 280,
+        submenu.offsetHeight || 48,
+        win.innerWidth || 0,
+        win.innerHeight || 0,
+      );
+      submenu.style.left = `${pos.left}px`;
+      submenu.style.top = `${pos.top}px`;
+      parentBtn.setAttribute('aria-expanded', 'true');
+    };
+    doc.addEventListener?.('pointerdown', onDocPointerDown, true);
+    win.addEventListener?.('scroll', onWinShift, true);
+    win.addEventListener?.('resize', onWinShift, true);
+    submenu.addEventListener('mouseenter', cancelHide);
+    submenu.addEventListener('mouseleave', scheduleHide);
+    // Щит от закрытия меню ЯМ по «внешнему» взаимодействию: подменю в body
+    // вне меню, и обработчики закрытия на уровне документа (pointerdown/
+    // mousedown/focusin) иначе увидят в нём чужую зону и закроют меню до
+    // клика по пункту. preventDefault нет — фокус и клик кнопок работают.
+    const shield = (e) => e.stopPropagation();
+    submenu.addEventListener('pointerdown', shield, true);
+    submenu.addEventListener('mousedown', shield, true);
+    submenu.addEventListener('focusin', shield, true);
+    submenu.addEventListener('focusin', cancelHide);
+    submenu.addEventListener('focusout', (e) => {
+      const rel = e.relatedTarget;
+      if (!(rel instanceof Node) || (!submenu.contains?.(rel) && rel !== parentBtn)) {
+        scheduleHide();
+      }
+    });
+
+    const makeItem = (label, handler) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute(REPORT_ITEM_ATTR, '1');
+      if (ref.className) btn.className = ref.className;
+      const span = doc.createElement('span');
+      const refSpan = ref.querySelector ? ref.querySelector('span') : null;
+      if (refSpan?.className) span.className = refSpan.className;
+      const refIcon = (problemItem || ref).querySelector
+        ? (problemItem || ref).querySelector('svg')
+        : null;
+      let icon;
+      try {
+        icon = createReportIcon(doc, refIcon?.getAttribute?.('class') || '');
+      } catch {
+        icon = null;
+      }
+      if (icon) {
+        span.appendChild(icon);
+      } else if (refIcon?.cloneNode) {
+        try {
+          span.appendChild(refIcon.cloneNode(true));
+        } catch {
+          /* иконка не обязательна */
+        }
+      }
+      span.appendChild(doc.createTextNode(label));
+      btn.appendChild(span);
+      btn.addEventListener(
+        'click',
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          destroySubmenu();
+          void handler();
+          closeMenu();
+        },
+        true,
+      );
+      return btn;
+    };
+
+    const actions = [makeItem('Сообщить о цензуре', submit)];
+
+    // Дополнительные пункты подменю. Контекст трека к моменту открытия
+    // меню уже захвачен (capture по pointerdown кнопки ⋯).
+    const rec = freshContext();
+    const extras = actions;
+    if (rec?.id && settings?.setTrackExcluded && !isSyntheticId(rec.id)) {
+      const excluded = settings.isTrackExcluded?.(rec.id) === true;
+      const targetId = rec.id;
+      extras.push(
+        makeItem(excluded ? 'Снова подменять этот трек' : 'Не подменять этот трек', () => {
+          const nowExcluded = settings.setTrackExcluded(targetId, !excluded);
+          onStatus(
+            nowExcluded
+              ? 'Подмена выключена для этого трека'
+              : 'Подмена снова включена для этого трека',
+          );
+        }),
+      );
+    }
+    const firstArtist = clean(rec?.artists).split(',')[0].trim();
+    // Артиста исключаем и без ID трека («Моя волна»): исключение по имени
+    // работает и для записей, чей ID контекстом не добылся.
+    if (firstArtist && settings?.setArtistExcluded && !isSyntheticId(rec?.id)) {
+      const excluded = settings.isExcluded?.({ artists: firstArtist }) === true;
+      extras.push(
+        makeItem(
+          excluded
+            ? `Снова подменять артиста «${firstArtist}»`
+            : `Не подменять артиста «${firstArtist}»`,
+          () => {
+            const nowExcluded = settings.setArtistExcluded(firstArtist, !excluded);
+            onStatus(
+              nowExcluded
+                ? `Подмена выключена для артиста «${firstArtist}»`
+                : `Подмена снова включена для артиста «${firstArtist}»`,
+            );
+          },
+        ),
+      );
+    }
+    // Пункты «Не та запись»/«Не играют» показываем всегда, а не только для
+    // треков из базы: на «Моей волне» трек обычно в базе отсутствует, но
+    // сообщить о битой/не той записи пользователь может и там — в отчёт
+    // уйдут id/название/ссылка, аудио-источник просто будет пустым.
+    extras.push(
+      makeItem('Не та запись', () => {
+        void submitBroken('wrong', rec);
+      }),
+      makeItem('Не играет', () => {
+        void submitBroken('unplayable', rec);
+      }),
+    );
+    for (const action of extras) submenu.appendChild(action);
+
+    // Родительский пункт «Yunex» — единственный пункт Yunex в меню ЯМ:
+    // подменю открывается при наведении (и по фокусу/клику для клавиатуры
+    // и касания), выбор пункта внутри закрывает меню как раньше.
+    parentBtn = doc.createElement('button');
+    parentBtn.type = 'button';
+    parentBtn.setAttribute('role', 'menuitem');
+    parentBtn.setAttribute(REPORT_ITEM_ATTR, '1');
+    parentBtn.setAttribute('aria-haspopup', 'menu');
+    parentBtn.setAttribute('aria-expanded', 'false');
+    if (ref.className) parentBtn.className = ref.className;
     const span = doc.createElement('span');
     const refSpan = ref.querySelector ? ref.querySelector('span') : null;
     if (refSpan?.className) span.className = refSpan.className;
+    try {
+      // Шеврон прижимается вправо только во flex-обёртке пункта.
+      const display = refSpan && win.getComputedStyle ? win.getComputedStyle(refSpan).display : '';
+      if (display && display !== 'flex' && display !== 'inline-flex') {
+        span.style.display = 'flex';
+        span.style.alignItems = 'center';
+        span.style.width = '100%';
+      }
+    } catch {
+      /* стили обёртки не обязательны */
+    }
     const refIcon = (problemItem || ref).querySelector
       ? (problemItem || ref).querySelector('svg')
       : null;
@@ -373,19 +753,34 @@ export function createReport(options = {}) {
         /* иконка не обязательна */
       }
     }
-    span.appendChild(doc.createTextNode('Сообщить о цензуре'));
-    btn.appendChild(span);
-    btn.addEventListener(
+    span.appendChild(doc.createTextNode('Yunex'));
+    const chevron = doc.createElement('span');
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.style.marginLeft = 'auto';
+    chevron.style.paddingLeft = '18px';
+    chevron.appendChild(doc.createTextNode('›'));
+    span.appendChild(chevron);
+    parentBtn.appendChild(span);
+    parentBtn.addEventListener('mouseenter', showSubmenu);
+    parentBtn.addEventListener('mouseleave', scheduleHide);
+    parentBtn.addEventListener('focusin', showSubmenu);
+    parentBtn.addEventListener('focusout', (e) => {
+      const rel = e.relatedTarget;
+      if (!(rel instanceof Node) || !submenu.contains?.(rel)) scheduleHide();
+    });
+    parentBtn.addEventListener(
       'click',
       (e) => {
         e.preventDefault();
         e.stopPropagation();
-        void submit();
-        closeMenu();
+        if (!submenu.style.display || submenu.style.display === 'none') showSubmenu();
+        else hideSubmenu();
       },
       true,
     );
-    content.insertBefore(btn, content.firstChild);
+    content.insertBefore(parentBtn, content.firstChild);
+
+    yunexSubmenu = { el: submenu, parentBtn, hide: hideSubmenu, destroy: destroySubmenu };
   }
 
   function closeDeletedMenu() {
@@ -576,6 +971,16 @@ export function createReport(options = {}) {
 
   function scan() {
     if (!doc.querySelectorAll) return;
+    // Меню ЯМ закрылось (родительский пункт выпал из DOM) — панель
+    // подменю в body сама себя не уберёт.
+    if (yunexSubmenu && yunexSubmenu.parentBtn?.isConnected === false) {
+      try {
+        yunexSubmenu.destroy();
+      } catch {
+        /* уже уничтожено */
+      }
+      yunexSubmenu = null;
+    }
     for (const menu of doc.querySelectorAll('[role="menu"]')) {
       const content = menu.querySelector?.('[data-test-id$="CONTEXT_MENU"]') || menu;
       if (content.querySelector?.(`[${REPORT_ITEM_ATTR}]`)) continue;
@@ -598,7 +1003,10 @@ export function createReport(options = {}) {
     } catch {
       btn = null;
     }
-    if (!btn || btn.getAttribute?.('aria-label') !== TRIGGER_LABEL) return;
+    if (!btn) return;
+    const label = btn.getAttribute?.('aria-label') || '';
+    const testId = btn.getAttribute?.('data-test-id') || '';
+    if (label !== TRIGGER_LABEL && !testId.includes('CONTEXT_MENU_BUTTON')) return;
     capture(btn);
   }
 
@@ -628,10 +1036,20 @@ export function createReport(options = {}) {
     }
     observer = null;
     closeDeletedMenu();
+    if (yunexSubmenu) {
+      try {
+        yunexSubmenu.destroy();
+      } catch {
+        /* уже уничтожено */
+      }
+      yunexSubmenu = null;
+    }
     doc
-      .querySelectorAll?.(`[${REPORT_ITEM_ATTR}], [${DELETED_BTN_ATTR}], [${DELETED_MENU_ATTR}]`)
+      .querySelectorAll?.(
+        `[${REPORT_ITEM_ATTR}], [${YUNEX_SUBMENU_ATTR}], [${DELETED_BTN_ATTR}], [${DELETED_MENU_ATTR}]`,
+      )
       .forEach((n) => n.remove());
   }
 
-  return { start, stop, sendReport, submit };
+  return { start, stop, sendReport, submit, submitBroken };
 }
