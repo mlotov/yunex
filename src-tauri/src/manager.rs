@@ -7,6 +7,7 @@
 // Весь цикл живёт в одном фоновом потоке. Интерфейс (окно статуса и трей)
 // получает состояние через общий `Status` и событие `yunex://status`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,9 +35,92 @@ pub struct Status {
     pub mirrors: bool,
     pub badges: bool,
     pub enabled: bool,
+    /// Настройки страницы, выбранные, но ещё не подтверждённые на странице.
+    pub pending_page_settings: Vec<String>,
     /// Исключения антицензуры со страницы (только количество, без содержимого).
     pub excluded_count: u32,
     pub running: bool,
+}
+
+/// Ключи настроек, которые живут на странице клиента.
+const PAGE_SETTING_KEYS: [&str; 3] = ["mirrors", "badges", "enabled"];
+
+fn is_page_setting_key(key: &str) -> bool {
+    PAGE_SETTING_KEYS.contains(&key)
+}
+
+fn page_setting_expression(key: &str, value: bool) -> String {
+    let mut patch = serde_json::Map::new();
+    patch.insert(key.to_string(), Value::Bool(value));
+    format!(
+        "(function(){{try{{var Y=window.__YMU;if(!Y||!Y.booted||!Y.settings)return false;return Y.settings.set({});}}catch(e){{return false;}}}})()",
+        Value::Object(patch)
+    )
+}
+
+/// Подтверждение только по реальному результату `settings.set()`: объект
+/// настроек с нужным ключом и значением, а не любой `Ok(_)` от evaluate.
+fn page_setting_confirmed(raw: &Value, key: &str, value: bool) -> bool {
+    raw.as_object()
+        .and_then(|obj| obj.get(key))
+        .and_then(Value::as_bool)
+        == Some(value)
+}
+
+/// Применяет все pending-настройки через `apply`; удаляет только
+/// подтверждённые. Ошибка/false/неподтверждённый ответ оставляют pending.
+fn apply_pending_page<F>(
+    pending: &mut BTreeMap<String, bool>,
+    mut apply: F,
+) -> Vec<(String, bool)>
+where
+    F: FnMut(&str, bool) -> Result<Value, String>,
+{
+    let entries: Vec<(String, bool)> = pending.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    let mut applied = Vec::new();
+    for (key, value) in entries {
+        match apply(&key, value) {
+            Ok(raw) if page_setting_confirmed(&raw, &key, value) => {
+                pending.remove(&key);
+                applied.push((key, value));
+            }
+            Ok(raw) => crate::ylog!("page setting not confirmed: {}={} ({})", key, value, raw),
+            Err(e) => crate::ylog!("page setting apply failed: {}={} ({})", key, value, e),
+        }
+    }
+    applied
+}
+
+/// Синхронизирует значения страницы в трей/статус, не перезаписывая
+/// ожидающие подтверждения настройки старыми значениями страницы.
+fn sync_page_settings<F>(page: &Value, pending: &BTreeMap<String, bool>, mut apply: F)
+where
+    F: FnMut(&str, bool),
+{
+    for key in PAGE_SETTING_KEYS {
+        if pending.contains_key(key) {
+            continue;
+        }
+        if let Some(value) = page.get(key).and_then(Value::as_bool) {
+            apply(key, value);
+        }
+    }
+}
+
+fn page_setting_label(key: &str) -> &str {
+    match key {
+        "mirrors" => "зеркала",
+        "badges" => "метки",
+        "enabled" => "антицензура",
+        other => other,
+    }
+}
+
+fn pending_page_label(keys: &[String]) -> String {
+    keys.iter()
+        .map(|key| page_setting_label(key))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub enum Command {
@@ -82,6 +166,10 @@ pub struct Manager {
     /// читался SettingsStore приложения, который такого ключа не знает, —
     /// статус всегда был включён.
     enabled: bool,
+    /// Изменения настроек страницы, ожидающие подтверждённого применения.
+    pending_page: BTreeMap<String, bool>,
+    /// Страница готова (`ready && booted`): только тогда применяем pending.
+    page_ready: bool,
     excluded_count: u32,
     playlist_kind: String,
 }
@@ -111,6 +199,7 @@ impl Manager {
     ) -> Self {
         let bundle = crate::bundle::build();
         let status_state = lock(&status).state.clone();
+        let pending_page = lock(&settings).pending_page_settings();
         Self {
             app,
             settings,
@@ -138,6 +227,8 @@ impl Manager {
             mirrors: false,
             badges: true,
             enabled: true,
+            pending_page,
+            page_ready: false,
             excluded_count: 0,
             playlist_kind: String::new(),
         }
@@ -153,7 +244,7 @@ impl Manager {
         // Повторный запуск процесса — только по явной команде: иначе любая
         // неудача ожидания страницы перезапускала бы клиент каждые 5 секунд.
         self.auto_started = true;
-        if lock(&self.settings).get("checkUpdates").unwrap_or(true) {
+        if lock(&self.settings).get("checkUpdates").unwrap_or(false) {
             // Автоматическая проверка — не чаще раза в сутки: метка времени
             // переживает перезапуски в settings.json, иначе каждый старт
             // Yunex дёргал GitHub API (у него лимит на IP).
@@ -276,6 +367,7 @@ impl Manager {
             mirrors: self.mirrors,
             badges: self.badges,
             enabled: self.enabled,
+            pending_page_settings: self.pending_page.keys().cloned().collect(),
             excluded_count: self.excluded_count,
             running: self
                 .exe
@@ -301,9 +393,15 @@ impl Manager {
             } else {
                 "не подключён"
             };
+            let pending = pending_page_label(&status.pending_page_settings);
+            let pending_line = if pending.is_empty() {
+                String::new()
+            } else {
+                format!("\nОжидает подключения: {}", pending)
+            };
             let _ = tray.set_tooltip(Some(format!(
-                "Yunex\nКлиент: {}\nБаза: {}",
-                client, status.catalog
+                "Yunex\nКлиент: {}\nБаза: {}{}",
+                client, status.catalog, pending_line
             )));
         }
         sync_tray_checks(&self.app, &status);
@@ -463,6 +561,7 @@ impl Manager {
         self.ever_attached = true;
         self.last_alive_ms = client::now_ms();
         self.recover_attempts = 0;
+        self.page_ready = false;
         self.log("client ready");
         self.set_state("injected");
         self.notify_status();
@@ -472,6 +571,7 @@ impl Manager {
         self.log("restart requested");
         self.injector.detach();
         self.set_state("idle");
+        self.page_ready = false;
         self.recover_attempts = 0;
         self.ever_attached = false;
         self.last_recover = Instant::now();
@@ -519,40 +619,52 @@ impl Manager {
         }
     }
 
+    fn set_page_value(&mut self, key: &str, value: bool) {
+        match key {
+            "mirrors" => self.mirrors = value,
+            "badges" => self.badges = value,
+            "enabled" => self.enabled = value,
+            _ => {}
+        }
+    }
+
+    fn apply_pending_page_settings(&mut self) {
+        let applied = {
+            let pending = &mut self.pending_page;
+            let injector = &mut self.injector;
+            apply_pending_page(pending, |key, value| {
+                injector.evaluate(&page_setting_expression(key, value), true)
+            })
+        };
+        for (key, value) in applied {
+            self.set_page_value(&key, value);
+            lock(&self.settings).clear_page_pending(&key);
+        }
+    }
+
     fn set_page_setting(&mut self, key: &str, value: bool) {
-        if !self.injector.connected() {
-            // Клиент не подключён: не запускаем его молча, но фиксируем выбор в UI трея.
-            if key == "mirrors" {
-                self.mirrors = value;
-            } else if key == "badges" {
-                self.badges = value;
-            } else if key == "enabled" {
-                self.enabled = value;
-            }
-            self.log(&format!("page setting saved locally (disconnected): {}={}", key, value));
-            self.notify_status();
+        if !is_page_setting_key(key) {
             return;
         }
-
-        let mut patch = serde_json::Map::new();
-        patch.insert(key.to_string(), Value::Bool(value));
-        let expr = format!(
-            "window.__YMU&&window.__YMU.settings?window.__YMU.settings.set({}):false",
-            Value::Object(patch)
-        );
-        match self.injector.evaluate(&expr, true) {
-            Ok(_) => {
-                if key == "mirrors" {
-                    self.mirrors = value;
-                } else if key == "badges" {
-                    self.badges = value;
-                } else if key == "enabled" {
-                    self.enabled = value;
-                }
-                self.notify_status();
-            }
-            Err(e) => crate::ylog!("settings update failed: {}", e),
+        // Последнее явное действие побеждает: сохраняем желаемое значение в
+        // pending и в SettingsStore до подтверждения страницей.
+        self.pending_page.insert(key.to_string(), value);
+        lock(&self.settings).set_page_pending(key, value);
+        self.set_page_value(key, value);
+        if self.injector.connected() && self.page_ready {
+            self.apply_pending_page_settings();
+        } else if !self.injector.connected() {
+            self.log(&format!(
+                "page setting queued (disconnected, waiting for client): {}={}",
+                key, value
+            ));
+        } else {
+            self.log(&format!(
+                "page setting queued (waiting for page ready): {}={}",
+                key, value
+            ));
         }
+        self.notify_status();
     }
 
     fn set_app_setting(&mut self, key: &str, value: bool) {
@@ -586,6 +698,7 @@ impl Manager {
             return;
         }
         if !self.injector.connected() {
+            self.page_ready = false;
             if !self.auto_started {
                 self.auto_started = true;
                 self.ensure();
@@ -614,6 +727,7 @@ impl Manager {
         self.last_status_query = Instant::now();
 
         let Some(state) = self.injector.state() else {
+            self.page_ready = false;
             // Даже пустой ответ страницы означает живой канал: запоминаем
             // момент, чтобы не путать его с перезапуском клиента.
             if self.injector.connected() {
@@ -625,12 +739,14 @@ impl Manager {
         let ready = state.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
         let booted = state.get("booted").and_then(|v| v.as_bool()).unwrap_or(false);
         if !ready || !booted {
+            self.page_ready = false;
             self.set_state("attached");
             if let Err(e) = self.injector.inject("watchdog") {
                 crate::ylog!("inject failed: {}", e);
             }
             return;
         }
+        self.page_ready = true;
         if let Some(catalog) = state.get("catalog") {
             if let Some(count) = catalog.get("count").and_then(|v| v.as_u64()) {
                 self.catalog = if count > 0 {
@@ -641,19 +757,23 @@ impl Manager {
             }
         }
         if let Some(settings) = state.get("settings") {
-            if let Some(mirrors) = settings.get("mirrors").and_then(|v| v.as_bool()) {
-                self.mirrors = mirrors;
-            }
-            if let Some(badges) = settings.get("badges").and_then(|v| v.as_bool()) {
-                self.badges = badges;
-            }
-            if let Some(enabled) = settings.get("enabled").and_then(|v| v.as_bool()) {
-                self.enabled = enabled;
+            let changes = {
+                let mut changes = Vec::new();
+                sync_page_settings(settings, &self.pending_page, |key, value| {
+                    changes.push((key.to_string(), value));
+                });
+                changes
+            };
+            for (key, value) in changes {
+                self.set_page_value(&key, value);
             }
             if let Some(count) = settings.get("excludedCount").and_then(|v| v.as_u64()) {
                 self.excluded_count = count.min(u32::MAX as u64) as u32;
             }
         }
+        // Pending применяем после синхронизации и только при готовой странице;
+        // пока не подтверждено — старые значения страницы их не перезаписывают.
+        self.apply_pending_page_settings();
         if let Some(playlist) = state.get("playlist") {
             if let Some(kind) = playlist.get("kind").and_then(|v| v.as_str()) {
                 // Пустая строка = плейлист удалён/сброшен.
@@ -692,6 +812,123 @@ impl Manager {
         self.recover_attempts += 1;
         self.log("client restarted outside Yunex; relaunching with debug port");
         self.ensure()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        apply_pending_page, is_page_setting_key, page_setting_confirmed, pending_page_label,
+        sync_page_settings, Status,
+    };
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+
+    fn confirmed_patch(key: &str, value: bool) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert(key.to_string(), Value::Bool(value));
+        Value::Object(map)
+    }
+
+    #[test]
+    fn pending_page_settings_last_explicit_value_wins_and_clears_on_confirm() {
+        let mut pending = BTreeMap::new();
+        pending.insert("mirrors".to_string(), true);
+        pending.insert("mirrors".to_string(), false); // последнее действие
+        pending.insert("badges".to_string(), false);
+
+        let mut seen = Vec::new();
+        let applied = apply_pending_page(&mut pending, |key, value| {
+            seen.push((key.to_string(), value));
+            if key == "badges" {
+                Ok(json!({ "badges": true })) // страница не применила значение
+            } else {
+                Ok(confirmed_patch(key, value))
+            }
+        });
+        assert!(seen.contains(&("mirrors".to_string(), false)));
+        assert_eq!(applied, vec![("mirrors".to_string(), false)]);
+        assert!(!pending.contains_key("mirrors"), "подтверждённое снято");
+        assert_eq!(
+            pending.get("badges"),
+            Some(&false),
+            "неподтверждённое осталось для повтора"
+        );
+    }
+
+    #[test]
+    fn failed_or_unconfirmed_pending_is_retried_on_next_ready_page() {
+        let mut pending = BTreeMap::new();
+        pending.insert("mirrors".to_string(), true);
+
+        // Первая готовая страница: ошибка evaluate / false — pending не теряется.
+        let first = apply_pending_page(&mut pending, |_, _| Err("CDP timeout".to_string()));
+        assert!(first.is_empty());
+        assert_eq!(pending.get("mirrors"), Some(&true));
+
+        let second = apply_pending_page(&mut pending, |_, _| Ok(json!(false)));
+        assert!(second.is_empty());
+        assert_eq!(pending.get("mirrors"), Some(&true));
+
+        // Следующая попытка после успешного применения — очищает.
+        let third = apply_pending_page(&mut pending, |key, value| {
+            Ok(confirmed_patch(key, value))
+        });
+        assert_eq!(third, vec![("mirrors".to_string(), true)]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn page_settings_sync_skips_pending_and_confirms_only_matching_value() {
+        let page = json!({ "mirrors": true, "badges": false, "enabled": true });
+        let mut pending = BTreeMap::new();
+        pending.insert("badges".to_string(), true);
+
+        let mut synced = Vec::new();
+        sync_page_settings(&page, &pending, |key, value| {
+            synced.push((key.to_string(), value));
+        });
+        assert_eq!(
+            synced,
+            vec![
+                ("mirrors".to_string(), true),
+                ("enabled".to_string(), true)
+            ],
+            "pending-ключ не перезаписывается старым значением страницы"
+        );
+
+        assert!(page_setting_confirmed(
+            &json!({ "mirrors": false }),
+            "mirrors",
+            false
+        ));
+        assert!(!page_setting_confirmed(
+            &json!({ "mirrors": true }),
+            "mirrors",
+            false
+        ));
+        assert!(!page_setting_confirmed(&json!(true), "mirrors", true));
+        assert!(!page_setting_confirmed(&json!(false), "mirrors", false));
+        assert!(is_page_setting_key("enabled"));
+        assert!(!is_page_setting_key("downloads"));
+    }
+
+    #[test]
+    fn status_exposes_pending_keys_and_labels() {
+        let status = Status {
+            state: "idle".to_string(),
+            pending_page_settings: vec!["mirrors".to_string(), "badges".to_string()],
+            ..Default::default()
+        };
+        let payload = serde_json::to_value(&status).expect("serialize status");
+        assert_eq!(
+            payload.get("pendingPageSettings"),
+            Some(&json!(["mirrors", "badges"]))
+        );
+        assert_eq!(
+            pending_page_label(&status.pending_page_settings),
+            "зеркала, метки"
+        );
     }
 }
 

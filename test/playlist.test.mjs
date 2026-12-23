@@ -530,8 +530,10 @@ test('playlist: clearAll пустого плейлиста ничего на с�
 
 test('playlist: clearAll без плейлиста не создаёт его ради очистки', async () => {
   const env = environment();
+  // Отметки принадлежат текущему аккаунту: без состояния v1 они читаются
+  // из per-UID ключа v2 (глобальный legacy-ключ без явного владельца не наш).
   env.storage.setItem(
-    'ymu:uncensored:added:v1',
+    'ymu:uncensored:added:v2:12345',
     JSON.stringify({ 111: { ts: Date.now(), trackId: '777', name: 'x.mp3' } }),
   );
   const playlist = createPlaylist(env);
@@ -559,4 +561,280 @@ test('playlist: addTrack с готовым Blob не скачивает файл
   assert.equal(result.ok, true);
   assert.equal(env.calls.put, 1, 'файл при этом загружен в плейлист');
   assert.equal(audioHits, 0, 'скачивания не было: Blob взят готовый');
+});
+
+/** Среда, где ответ списка плейлистов управляется тестом. */
+function listEnv(responder, opts = {}) {
+  const env = environment(opts);
+  const base = env.fetchImpl;
+  let calls = 0;
+  env.fetchImpl = async (url, init = {}) => {
+    const text = String(url);
+    if (text.includes('/playlists/list')) {
+      calls++;
+      return responder(calls, text, init);
+    }
+    return base(url, init);
+  };
+  env.listCalls = () => calls;
+  return env;
+}
+
+test('playlist: 503/429/сеть/битый список не создают плейлист', async () => {
+  const cases = [
+    ['503', () => reply({}, { status: 503 })],
+    ['429', () => reply({}, { status: 429 })],
+    ['401', () => reply({}, { status: 401 })],
+    [
+      'сеть',
+      () => {
+        throw new Error('offline');
+      },
+    ],
+    ['не-массив result', () => reply({ result: { items: [] } })],
+    ['пустой ответ', () => reply(null)],
+    ['название без kind', () => reply({ result: [{ title: 'Yunex Uncensored' }] })],
+  ];
+  for (const [name, responder] of cases) {
+    const env = listEnv(responder);
+    const playlist = createPlaylist(env);
+    const result = await playlist.addTrack({ id: '111' });
+    assert.equal(result.ok, false, `${name}: без ложного успеха`);
+    assert.equal(env.calls.create, 0, `${name}: create не вызывается`);
+    assert.equal(env.calls.put, 0, `${name}: файл не загружается`);
+    assert.equal(env.listCalls(), 1, `${name}: список запрашивался`);
+    if (name === '401') assert.match(result.error, /войти в аккаунт/);
+  }
+});
+
+test('playlist: пустой список разрешает создание, повтор после 503 работает', async () => {
+  const env = listEnv((call) => (call === 1 ? reply({}, { status: 503 }) : reply({ result: [] })));
+  const playlist = createPlaylist(env);
+  const first = await playlist.addTrack({ id: '111' });
+  assert.equal(first.ok, false);
+  assert.equal(env.calls.create, 0, 'при 503 создание запрещено');
+  const second = await playlist.addTrack({ id: '111' });
+  assert.equal(second.ok, true);
+  assert.equal(second.playlistKind, '1000');
+  assert.equal(env.calls.create, 1, 'после подтверждённого пустого списка создание разрешено');
+  assert.equal(env.calls.put, 1);
+});
+
+test('playlist: при неопределённой проверке используется подтверждённый кэш, force — ошибка', async () => {
+  const env = listEnv(() => reply({}, { status: 503 }));
+  env.storage.setItem(
+    'ymu:uncensored:playlist:v2:12345',
+    JSON.stringify({ uid: 12345, kind: 2000, cover: true, updated: Date.now() }),
+  );
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.equal(result.playlistKind, '2000', 'используется кэш своего UID');
+  assert.equal(env.calls.create, 0);
+  assert.equal(env.calls.put, 1);
+  await assert.rejects(playlist.ensure(true), /503|список/i);
+  assert.equal(env.calls.create, 0, 'force не создаёт плейлист при неопределённости');
+});
+
+test('playlist: аккаунты изолированы по UID — отметки и kind не перетекают', async () => {
+  const env = listEnv((_, text) => {
+    const uid = /\/users\/(\d+)\/playlists\/list/.exec(text)?.[1] || '';
+    return reply({
+      result: [{ kind: uid === '111' ? 1000 : 2000, title: 'Yunex Uncensored' }],
+    });
+  });
+  env.storage.setItem('ymUid', JSON.stringify({ value: 111 }));
+  const playlist = createPlaylist(env);
+  const first = await playlist.addTrack({ id: '111' });
+  assert.equal(first.ok, true);
+  assert.equal(first.playlistKind, '1000');
+  assert.equal(playlist.has('111'), true);
+
+  // Меняем UID до какой-либо фоновой синхронизации.
+  env.storage.setItem('ymUid', JSON.stringify({ value: 222 }));
+  assert.equal(playlist.status().uid, 222);
+  assert.equal(playlist.status().kind, '', 'kind прошлого аккаунта не показывается');
+  assert.equal(playlist.has('111'), false, 'отметка A не блокирует добавление B');
+
+  const second = await playlist.addTrack({ id: '111' });
+  assert.equal(second.ok, true);
+  assert.equal(second.duplicate, undefined);
+  assert.equal(second.playlistKind, '2000', 'плейлист аккаунта B');
+  assert.equal(env.calls.put, 2, 'файл загружен и в аккаунт B');
+  assert.equal(playlist.status().kind, '2000');
+  assert.deepEqual(playlist.addedIds(), ['111']);
+
+  // Возврат к A отдаёт собственные сохранённые отметки A.
+  env.storage.setItem('ymUid', JSON.stringify({ value: 111 }));
+  assert.equal(playlist.status().uid, 111);
+  assert.equal(playlist.status().kind, '1000');
+  assert.equal(playlist.has('111'), true);
+  assert.deepEqual(playlist.addedIds(), ['111']);
+});
+
+test('playlist: миграция v1 переносит отметки только явному владельцу', async () => {
+  const env = environment();
+  env.storage.setItem('ymUid', JSON.stringify({ value: 111 }));
+  env.storage.setItem(
+    'ymu:uncensored:playlist:v1',
+    JSON.stringify({ uid: 111, kind: 1000, cover: true, updated: Date.now() }),
+  );
+  env.storage.setItem(
+    'ymu:uncensored:added:v1',
+    JSON.stringify({ 111: { ts: Date.now(), trackId: '777', name: 'x.mp3' } }),
+  );
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.has('111'), true);
+  assert.ok(env.storage.getItem('ymu:uncensored:added:v2:111'), 'отметки перенесены в v2');
+  assert.equal(env.storage.getItem('ymu:uncensored:added:v1'), null, 'legacy-ключ потреблён');
+
+  // Другой аккаунт не получает чужие отметки и не удаляет их.
+  env.storage.setItem('ymUid', JSON.stringify({ value: 222 }));
+  assert.equal(playlist.has('111'), false);
+  assert.equal(env.storage.getItem('ymu:uncensored:added:v2:222'), null);
+  assert.equal(env.storage.getItem('ymu:uncensored:added:v1'), null);
+
+  // Третий аккаунт при чужом/отсутствующем состоянии ничего не наследует.
+  const env2 = environment();
+  env2.storage.setItem('ymUid', JSON.stringify({ value: 333 }));
+  env2.storage.setItem(
+    'ymu:uncensored:added:v1',
+    JSON.stringify({ 111: { ts: Date.now(), trackId: '777', name: 'x.mp3' } }),
+  );
+  const other = createPlaylist(env2);
+  assert.equal(other.has('111'), false, 'без явного владельца отметки не наши');
+  assert.equal(env2.storage.getItem('ymu:uncensored:added:v2:333'), null);
+});
+
+test('playlist: v2-состояние своего UID разрешает миграцию legacy-отметок', async () => {
+  const env = environment();
+  env.storage.setItem('ymUid', JSON.stringify({ value: 12345 }));
+  env.storage.setItem(
+    'ymu:uncensored:playlist:v2:12345',
+    JSON.stringify({ uid: 12345, kind: 2000, cover: true, updated: Date.now() }),
+  );
+  env.storage.setItem('ymu:uncensored:added:v1', JSON.stringify({ 222: Date.now() }));
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.has('222'), true);
+  assert.ok(env.storage.getItem('ymu:uncensored:added:v2:12345'));
+  assert.equal(env.storage.getItem('ymu:uncensored:added:v1'), null);
+});
+
+test('playlist: форматы UID — обёртка, строка, число; некорректные отклоняются', async () => {
+  const valid = [
+    ['{"value":12345}', 12345],
+    ['12345', 12345],
+    ['"12345"', 12345],
+  ];
+  for (const [raw, expected] of valid) {
+    const env = environment();
+    env.storage.setItem('ymUid', raw);
+    const playlist = createPlaylist(env);
+    assert.equal(playlist.status().uid, expected, `UID ${raw}`);
+  }
+  const invalid = ['0', '-5', '"abc"', '"12abc"', '12.5', 'null', '{}', '[123]', '""'];
+  for (const raw of invalid) {
+    const env = environment();
+    env.storage.setItem('ymUid', raw);
+    const playlist = createPlaylist(env);
+    assert.equal(playlist.status().uid, 0, `отклонён UID ${raw}`);
+    const result = await playlist.addTrack({ id: '111' });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /аккаунт/);
+    assert.equal(env.calls.list, 0, `без запросов для ${raw}`);
+  }
+});
+
+test('playlist: смена UID в очереди не отправляет задачу в новый аккаунт', async () => {
+  const env = listEnv((_, text) => {
+    const uid = /\/users\/(\d+)\/playlists\/list/.exec(text)?.[1] || '';
+    return reply({
+      result: [{ kind: uid === '111' ? 1000 : 2000, title: 'Yunex Uncensored' }],
+    });
+  });
+  env.storage.setItem('ymUid', JSON.stringify({ value: 111 }));
+  let releaseUpload;
+  const uploadGate = new Promise((resolve) => {
+    releaseUpload = resolve;
+  });
+  const base = env.fetchImpl;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('/loader/upload-url')) {
+      await uploadGate;
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const first = playlist.addTrack({ id: '111' });
+  const second = playlist.addTrack({ id: '222' });
+  await new Promise((r) => setTimeout(r, 5));
+  env.storage.setItem('ymUid', JSON.stringify({ value: 222 }));
+  releaseUpload();
+  const [r1, r2] = await Promise.all([first, second]);
+  assert.equal(r1.ok, false, 'первый запрос уже ушёл в A, но отметка не переносится');
+  assert.match(r1.error, /Аккаунт сменился/);
+  assert.equal(r2.ok, false, 'вторая задача не уходит в новый аккаунт');
+  assert.match(r2.error, /Аккаунт сменился/);
+  assert.equal(env.calls.uploadUrl, 1, 'был только запрос первого аккаунта');
+  assert.equal(env.calls.put, 1);
+  assert.equal(env.storage.getItem('ymu:uncensored:added:v2:222'), null);
+});
+
+test('playlist: отменённая задача очереди не начинает загрузку', async () => {
+  const env = environment();
+  let releaseUpload;
+  const uploadGate = new Promise((resolve) => {
+    releaseUpload = resolve;
+  });
+  const base = env.fetchImpl;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('/loader/upload-url')) {
+      await uploadGate;
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const first = playlist.addTrack({ id: '111' });
+  const controller = new AbortController();
+  const second = playlist.addTrack({ id: '222' }, { signal: controller.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  controller.abort();
+  releaseUpload();
+  const [r1, r2] = await Promise.all([first, second]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.aborted, true);
+  assert.equal(env.calls.uploadUrl, 1);
+  assert.equal(env.calls.put, 1);
+});
+
+test('playlist: download учитывает внешний AbortSignal', async () => {
+  const env = environment();
+  const audioUrl =
+    'https://raw.githubusercontent.com/Yunex-data/Yunex_data03/refs/heads/main/tracks/111.mp3';
+  let seenSignal = null;
+  let fetchAborted = false;
+  const base = env.fetchImpl;
+  env.fetchImpl = (url, init = {}) => {
+    if (String(url) === audioUrl) {
+      seenSignal = init.signal;
+      return new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          fetchAborted = true;
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const controller = new AbortController();
+  const pending = playlist.downloadBlob(audioUrl, { signal: controller.signal });
+  await new Promise((r) => setTimeout(r, 5));
+  controller.abort();
+  await assert.rejects(pending, /отменена/);
+  assert.equal(fetchAborted, true, 'внутренний fetch отменён');
+  assert.equal(seenSignal?.aborted, true);
 });

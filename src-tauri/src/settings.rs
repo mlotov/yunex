@@ -3,6 +3,7 @@
 // Структура совместима с прежним `%APPDATA%\yunex\settings.json`, поэтому
 // после миграции пользовательские настройки сохраняются.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +32,10 @@ pub struct AppSettings {
     pub hotkey: String,
     /// Когда в последний раз проверялись обновления автоматически (мс, Unix).
     pub last_update_check_ms: u64,
+    /// Изменённые в офлайне/до готовности страницы настройки страницы
+    /// (`mirrors`/`badges`/`enabled`), ожидающие подтверждённого применения.
+    #[serde(default)]
+    pub pending_page_settings: BTreeMap<String, bool>,
 }
 
 impl Default for AppSettings {
@@ -39,9 +44,11 @@ impl Default for AppSettings {
             start_client_with_app: true,
             notifications: true,
             auto_start: false,
-            check_updates: true,
+            // Приватность: по умолчанию не обращаемся к GitHub за релизами.
+            check_updates: false,
             hotkey: DEFAULT_HOTKEY.to_string(),
             last_update_check_ms: 0,
+            pending_page_settings: BTreeMap::new(),
         }
     }
 }
@@ -114,6 +121,26 @@ impl SettingsStore {
     pub fn set_last_update_check_ms(&mut self, value: u64) {
         self.values.last_update_check_ms = value;
         self.save();
+    }
+
+    pub fn pending_page_settings(&self) -> BTreeMap<String, bool> {
+        self.values.pending_page_settings.clone()
+    }
+
+    pub fn set_page_pending(&mut self, key: &str, value: bool) {
+        if self.values.pending_page_settings.get(key) == Some(&value) {
+            return;
+        }
+        self.values
+            .pending_page_settings
+            .insert(key.to_string(), value);
+        self.save();
+    }
+
+    pub fn clear_page_pending(&mut self, key: &str) {
+        if self.values.pending_page_settings.remove(key).is_some() {
+            self.save();
+        }
     }
 
     fn save(&self) {
@@ -193,6 +220,40 @@ mod tests {
         let store = SettingsStore::load(file.clone());
         assert_eq!(store.all().hotkey, AppSettings::default().hotkey);
         assert!(!file.with_extension("json.bak").exists());
+        let _ = fs::remove_dir_all(file.parent().expect("dir"));
+    }
+
+    #[test]
+    fn update_check_defaults_off_and_explicit_true_is_preserved() {
+        assert!(!AppSettings::default().check_updates);
+        let file = temp_settings_path("updates-default");
+        let store = SettingsStore::load(file.clone());
+        assert_eq!(store.get("checkUpdates"), Some(false));
+
+        fs::write(&file, r#"{"checkUpdates":true}"#).expect("write saved settings");
+        let saved = SettingsStore::load(file.clone());
+        assert_eq!(saved.get("checkUpdates"), Some(true));
+        let _ = fs::remove_dir_all(file.parent().expect("dir"));
+    }
+
+    #[test]
+    fn pending_page_settings_persist_across_restart() {
+        let file = temp_settings_path("pending");
+        let mut store = SettingsStore::load(file.clone());
+        store.set_page_pending("mirrors", true);
+        store.set_page_pending("badges", false);
+        store.set_page_pending("mirrors", false); // последнее явное действие
+
+        let mut reloaded = SettingsStore::load(file.clone());
+        let pending = reloaded.pending_page_settings();
+        assert_eq!(pending.get("mirrors"), Some(&false));
+        assert_eq!(pending.get("badges"), Some(&false));
+        assert_eq!(pending.len(), 2);
+
+        reloaded.clear_page_pending("mirrors");
+        let after = SettingsStore::load(file.clone()).pending_page_settings();
+        assert!(!after.contains_key("mirrors"));
+        assert_eq!(after.get("badges"), Some(&false));
         let _ = fs::remove_dir_all(file.parent().expect("dir"));
     }
 }

@@ -7,9 +7,9 @@
 
 - Windows 10/11 x64 — приложение работает только с десктопным клиентом
   Яндекс Музыки.
-- Node.js 18+ и npm.
+- Node.js `^20.19.0 || ^22.13.0 || >=24` и npm.
 - Установленный клиент Яндекс Музыки (для ручной проверки).
-- Для сборки Tauri-версии: Rust 1.80+, target `x86_64-pc-windows-gnu` и MinGW-w64
+- Для сборки Tauri-версии: Rust 1.92+, target `x86_64-pc-windows-gnu` и MinGW-w64
   GCC 14+ (или MSVC Build Tools). Инструкция — в разделе «Tauri 2».
 
 ```cmd
@@ -53,6 +53,8 @@ inject/
   catalog.js            per-source TTL/backoff, кэш, слияние
   native.js             мост к штатному плееру (sonata)
   fast.js               opt-in зеркала GitHub
+  aliveState.js         дедупликация/TTL/backoff проверок доступности записей
+  versionSwitch.js      переключение версий трека с откатом override
   player.js             хук getFileInfo / getFileInfoBatch
   boot.js               связка каталога и плеера
   ui/                   панель: index.js, drag.js, dom.js, styles.css
@@ -135,9 +137,11 @@ devDependencies), установщик — `cargo tauri build` или CI. Про
   `users/{uid}/playlists/list`, чтобы не создавать дубликат;
 - загрузка: `POST loader/upload-url?uid=…&playlist-id=uid:kind&path=…`, затем
   `POST` файла на `post-target` (`multipart/form-data`, без записи на диск);
-- состояние — `ymu:uncensored:playlist:v1` и `ymu:uncensored:added:v1`
-  в `localStorage`; `kind` и число добавленных треков транслируются в окно
-  статуса Tauri (в файл настроек не дублируются).
+- состояние — per-UID ключи `ymu:uncensored:playlist:v2:<uid>` и
+  `ymu:uncensored:added:v2:<uid>` в `localStorage`; старые `…:v1` читаются и
+  мигрируются только для совпадающего `uid`, legacy-состояние остаётся
+  зеркалом для совместимости. `kind` и число добавленных треков транслируются
+  в окно статуса Tauri (в файл настроек не дублируются).
 
 ### Порты и безопасность
 
@@ -188,8 +192,10 @@ node tools/netwatch.js 10
 - `test/player.test.mjs` — хуки плеера, per-track override и исключения.
 - `test/censor.test.mjs` — бейджи ⚡ в строках, страница «Мне нравится» (⚡ у кнопки скачивания).
 - `test/playlist-header.test.mjs` — молния в шапке плейлиста: вставка рядом со скачиванием, пакетное добавление в Yunex Uncensored.
-- `test/native.test.mjs` — состояние нативного плеера.
-- `test/fast.test.mjs` — зеркала аудио.
+- `test/native.test.mjs` — состояние нативного плеера и `reload()`.
+- `test/fast.test.mjs` — зеркала аудио, проверки доступности и fallback на raw.
+- `test/alive-state.test.mjs` — дедупликация, TTL и backoff проверок доступности.
+- `test/version-switch.test.mjs` — переключение версий и откат override при ошибках.
 - `test/library.test.mjs` — закреплённые треки библиотеки, имя файла загрузки, настройки и исключения.
 - `test/app.test.mjs` — настройки, бандл, выбор страницы и порта.
 

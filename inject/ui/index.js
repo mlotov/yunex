@@ -10,6 +10,8 @@ import { formatTime, formatDuration, compactCount, dateText, highlightMatches } 
 import { createDrag } from './drag.js';
 import { audioUrl } from '../vendor/core.js';
 import { downloadFileName } from '../library.js';
+import { createAliveTracker } from '../aliveState.js';
+import { switchTrackVersion, playOriginalVersion } from '../versionSwitch.js';
 
 const MAX_QUERY = 160;
 const PAGE_SIZE = 50;
@@ -48,10 +50,9 @@ export function installUi(Y) {
   let unbindKeys = null;
   let unbindGlobals = null;
   let offPlaylist = null;
-  /* Источники, подтверждённо мёртвые в этой сессии (404 при Range-пробе):
-   * строки помечаются «недоступен» и исключаются из очереди панели. */
-  const deadIds = new Set();
-  const aliveChecked = new Set();
+  /* Проверки живости: подтверждённо мёртвые (404/410) кэшируются ограниченно,
+   * неопределённый ответ повторяется с backoff, параллельные пробы дедуплицируются. */
+  const alive = createAliveTracker();
   let downloadAbort = null;
   let activeTab = 'all';
   let rowMenuFor = '';
@@ -477,26 +478,27 @@ export function installUi(Y) {
   /**
    * Подтверждённая проверка живости источника строки. Помечаем «недоступен»
    * только при определённом ответе пробы (fast.alive === false); сетевые
-   * сбои и таймауты запись не порочат.
+   * сбои, HTML и таймауты (null) запись не порочат и перепроверяются позже.
    */
   function checkRecordAlive(record, row, tag) {
     const id = String(record?.id || '');
-    if (!id || deadIds.has(id) || aliveChecked.has(id)) return;
+    if (!id) return;
     if (typeof Y.fast?.alive !== 'function' || typeof Y.catalog?.url !== 'function') return;
-    // Отмечаем проверенным только после получения адреса: транзиентный
-    // null от каталога не должен навсегда отключать перепроверку записи.
+    if (!alive.begin(id)) return;
     Promise.resolve()
       .then(() => Y.catalog.url(id))
       .then(async (url) => {
-        if (!url) return;
-        aliveChecked.add(id);
-        const ok = await Y.fast.alive(url);
-        if (ok === false) {
-          deadIds.add(id);
-          markRowDead(row, tag);
+        if (!url) {
+          alive.finish(id, null);
+          return;
         }
+        const ok = await Y.fast.alive(url);
+        alive.finish(id, ok === true ? true : ok === false ? false : null);
+        if (ok === false) markRowDead(row, tag);
       })
-      .catch(() => {});
+      .catch(() => {
+        alive.finish(id, null);
+      });
   }
 
   async function play(record, button) {
@@ -508,7 +510,7 @@ export function installUi(Y) {
     // Подтверждённо мёртвые записи в очередь не попадают (явный клик по
     // самой записи — попадает: пользователь мог захотеть проверить).
     const playable = (lastResults.length ? lastResults : [record]).filter(
-      (x) => String(x.id) === String(record.id) || !deadIds.has(String(x.id)),
+      (x) => String(x.id) === String(record.id) || !alive.isDead(String(x.id)),
     );
     const list = playable.length ? playable : [record];
     let index = list.findIndex((x) => String(x.id) === String(record.id));
@@ -600,18 +602,22 @@ export function installUi(Y) {
         durationMs: Number(orig?.durationMs) || 0,
       };
       // Оригинал обязан играть именно оригиналом, а не восстановленной версией.
-      Y.player?.setTrackOverride?.(vs.originalId, false);
       stopAudio();
       const seq = playSeq;
       currentId = record.id;
       selectPlayer(true);
       ui.nowName.textContent = record.title + (record.artists ? ' · ' + record.artists : '');
       setPlayStatus('Открываем оригинал в плеере Яндекс Музыки…');
-      const r = await Y.native.play([record], 0);
+      const r = await playOriginalVersion({
+        player: Y.player,
+        native: Y.native,
+        originalId: vs.originalId,
+        record,
+      });
       if (seq !== playSeq || unmounted) return;
-      if (!r || !r.ok) {
+      if (!r.ok) {
         stopAudio('', true);
-        setPlayStatus(r?.error || 'Не удалось запустить оригинал трека.', true);
+        setPlayStatus(r.error || 'Не удалось запустить оригинал трека.', true);
         return;
       }
       setPlayStatus('Играет оригинал трека');
@@ -620,11 +626,17 @@ export function installUi(Y) {
       return;
     }
     const next = !vs.restored;
-    Y.player?.setTrackOverride?.(vs.restoredId, next);
-    try {
-      await Y.native.reload();
-    } catch {
-      /* плеер не готов */
+    const ok = await switchTrackVersion({
+      player: Y.player,
+      native: Y.native,
+      id: vs.restoredId,
+      next,
+    });
+    if (!ok) {
+      showToast('Не удалось переключить версию', true);
+      setPlayStatus('Не удалось переключить версию трека', true);
+      updateControls();
+      return;
     }
     showToast(next ? 'Восстановленная версия' : 'Оригинал трека');
     setPlayStatus(next ? 'Играет восстановленная версия' : 'Играет оригинал трека');
@@ -1029,7 +1041,7 @@ export function installUi(Y) {
       meta.append(tag);
       if (time) meta.append(el('span', 'duration', time));
       meta.append(actions);
-      if (deadIds.has(rec.id)) markRowDead(row, tag);
+      if (alive.isDead(rec.id)) markRowDead(row, tag);
       row.append(button, track, meta);
       lastResults.push(rec);
       ui.list.append(row);
@@ -1655,6 +1667,7 @@ export function installUi(Y) {
     button.textContent = 'Обновление…';
     try {
       await Y.catalog.refresh();
+      alive.reset();
       showToast('База обновлена');
     } catch {
       showToast('Не удалось обновить базу', true);

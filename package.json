@@ -1,6 +1,6 @@
 {
   "name": "yunex",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Компаньон для Яндекс Музыки: восстановление цензурированных треков",
   "private": true,
   "author": "Yunex",
@@ -10,7 +10,7 @@
     "url": "https://github.com/mlotov/yunex.git"
   },
   "engines": {
-    "node": ">=18"
+    "node": "^20.19.0 || ^22.13.0 || >=24"
   },
   "type": "commonjs",
   "scripts": {

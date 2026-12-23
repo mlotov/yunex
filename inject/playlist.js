@@ -16,6 +16,10 @@ import { normalizeArtistName } from './settings.js';
 const API = 'https://api.music.yandex.net';
 const STATE_KEY = 'ymu:uncensored:playlist:v1';
 const ADDED_KEY = 'ymu:uncensored:added:v1';
+const STATE_PREFIX = 'ymu:uncensored:playlist:v2:';
+const ADDED_PREFIX = 'ymu:uncensored:added:v2:';
+const stateKey = (uid) => STATE_PREFIX + String(uid);
+const addedKey = (uid) => ADDED_PREFIX + String(uid);
 const TITLE = 'Yunex Uncensored';
 const MAX_FILE = 120 * 1024 * 1024;
 /** Потолок загрузки файла для upload: зависшее зеркало не должно вешать очередь. */
@@ -56,12 +60,36 @@ function storedValue(storage, key) {
   }
 }
 
+function parseUid(value) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+  if (typeof value !== 'string') return 0;
+  const text = value.trim();
+  if (!/^\d{1,20}$/.test(text)) return 0;
+  const number = Number(text);
+  return Number.isSafeInteger(number) && number > 0 ? number : 0;
+}
+
 function uidFromStorage(storage) {
   for (const key of ['ymUid', '_ym_uid']) {
-    const raw = readJson(storage, key);
+    let raw;
+    try {
+      raw = storage?.getItem(key);
+    } catch {
+      continue;
+    }
     if (!raw) continue;
-    const value = Number(typeof raw === 'object' ? raw.value : raw);
-    if (Number.isSafeInteger(value) && value > 0) return value;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = raw;
+    }
+    const value =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.value : parsed;
+    const uid = parseUid(value);
+    if (uid) return uid;
   }
   return 0;
 }
@@ -98,8 +126,9 @@ export function createPlaylist(options) {
   const saveExternal = options.saveExternal ?? (() => {});
   const log = options.log ?? (() => {});
 
+  let loadedUid = currentUid();
   /** @type {PlaylistState|null} */
-  let state = restore();
+  let state = restoreStateFor(loadedUid);
   let queue = Promise.resolve();
   let verifiedAt = 0;
   // Проверка «плейлист ещё существует» — лёгкий запрос списка плейлистов,
@@ -134,57 +163,114 @@ export function createPlaylist(options) {
     }
   }
 
-  function restore() {
-    const saved = readJson(storage, STATE_KEY);
+  function readSavedState(key, uid) {
+    const saved = readJson(storage, key);
     if (!saved) return null;
-    const uid = Number(saved.uid) || 0;
+    const savedUid = Number(saved.uid) || 0;
     const kind = saved.kind == null ? '' : String(saved.kind);
-    if (!uid || !kind) return null;
+    if (!savedUid || savedUid !== uid || !kind) return null;
     return { uid, kind, cover: saved.cover === true, updated: Number(saved.updated) || 0 };
   }
 
+  /** Состояние аккаунта: сначала собственный ключ v2, затем совместимый v1. */
+  function restoreStateFor(uid) {
+    if (!uid) return null;
+    return readSavedState(stateKey(uid), uid) || readSavedState(STATE_KEY, uid);
+  }
+
+  /**
+   * Переключает активное состояние при смене аккаунта в localStorage.
+   * Чужой kind/отметки никогда не остаются в текущем представлении.
+   */
+  function ensureAccount() {
+    const uid = currentUid();
+    if (uid === loadedUid) return uid;
+    loadedUid = uid;
+    state = uid ? restoreStateFor(uid) : null;
+    verifiedAt = 0;
+    addedCacheRaw = null;
+    addedCacheMap = null;
+    tracksCache.at = 0;
+    return uid;
+  }
+
   function persist(next) {
-    const before = state ? state.uid + ':' + state.kind : '';
-    state = next;
-    next.updated = Date.now();
-    verifiedAt = Date.now();
+    const normalized = {
+      uid: Number(next?.uid) || 0,
+      kind: next?.kind == null ? '' : String(next.kind),
+      cover: next?.cover === true,
+      updated: Date.now(),
+    };
+    if (!normalized.uid || !normalized.kind) return;
+    const active = normalized.uid === loadedUid;
+    const before = active && state ? state.uid + ':' + state.kind : '';
+    if (active) {
+      state = normalized;
+      verifiedAt = Date.now();
+    }
     try {
-      storage?.setItem(STATE_KEY, JSON.stringify(next));
+      storage?.setItem(stateKey(normalized.uid), JSON.stringify(normalized));
     } catch {
       /* приватный режим: состояние проживёт до перезапуска */
     }
-    try {
-      saveExternal(next);
-    } catch {
-      /* мост в приложение необязателен */
+    if (active) {
+      // Совместимое зеркало v1: по нему мигрируют старые установки и его
+      // проверяют существующие тесты. Источник истины — ключ v2 с UID.
+      try {
+        storage?.setItem(STATE_KEY, JSON.stringify(normalized));
+      } catch {
+        /* приватный режим */
+      }
+      try {
+        saveExternal(normalized);
+      } catch {
+        /* мост в приложение необязателен */
+      }
+      log('playlist state', normalized.uid, normalized.kind);
+      if (before !== normalized.uid + ':' + normalized.kind) notify();
     }
-    log('playlist state', next.uid, next.kind);
-    if (before !== next.uid + ':' + next.kind) notify();
   }
 
-  function clearState(reason = '') {
-    if (!state && !storage?.getItem(STATE_KEY)) return;
-    const prev = state;
-    state = null;
-    verifiedAt = 0;
+  function clearState(reason = '', targetUid = 0) {
+    const uid = Number(targetUid) || state?.uid || loadedUid || 0;
+    if (!uid) return;
+    const prev = state && state.uid === uid ? state : null;
+    const legacy = readJson(storage, STATE_KEY);
+    const legacyOurs = !!legacy && (Number(legacy.uid) || 0) === uid;
+    let hadOwn;
     try {
-      storage?.removeItem(STATE_KEY);
+      hadOwn = storage?.getItem(stateKey(uid)) != null;
+    } catch {
+      hadOwn = false;
+    }
+    if (!prev && !legacyOurs && !hadOwn) return;
+    if (loadedUid === uid) {
+      state = null;
+      verifiedAt = 0;
+    }
+    try {
+      storage?.removeItem(stateKey(uid));
+      if (legacyOurs) storage?.removeItem(STATE_KEY);
     } catch {
       /* не критично */
     }
-    // Метки "уже добавлен" привязаны к конкретному плейлисту: после удаления
-    // плейлиста они становятся ложными и блокируют повторное добавление.
-    try {
-      storage?.removeItem(ADDED_KEY);
-    } catch {
-      /* не критично */
+    // Метки "уже добавлен" привязаны к конкретному плейлисту этого UID.
+    clearAddedMarks(uid);
+    if (legacyOurs) {
+      try {
+        storage?.removeItem(ADDED_KEY);
+      } catch {
+        /* не критично */
+      }
     }
-    try {
-      saveExternal({ uid: 0, kind: '', cover: false, updated: Date.now() });
-    } catch {
-      /* необязательно */
+    if (loadedUid === uid) {
+      try {
+        saveExternal({ uid: 0, kind: '', cover: false, updated: Date.now() });
+      } catch {
+        /* необязательно */
+      }
     }
-    log('playlist state cleared', reason, prev?.uid || 0, prev?.kind || '');
+    log('playlist state cleared', reason, uid, prev?.kind || '');
     notify('removed');
   }
 
@@ -193,6 +279,7 @@ export function createPlaylist(options) {
     const uid = Number(value?.uid) || 0;
     const kind = value?.kind == null ? '' : String(value.kind);
     if (!uid || !kind) return;
+    if (uid !== ensureAccount()) return;
     if (state && state.uid === uid && state.kind === kind) return;
     persist({ uid, kind, cover: !!value.cover, updated: Number(value.updated) || Date.now() });
   }
@@ -332,34 +419,64 @@ export function createPlaylist(options) {
   }
 
   /**
-   * Ищет уже существующий плейлист по названию: сохранённый ID мог потеряться
-   * (переустановка, очистка localStorage), а второй такой плейлист не нужен.
+   * Ищет уже существующий плейлист по названию. Возвращает три состояния:
+   * найден (`found` + kind), подтверждённо отсутствует (`missing`) или
+   * проверить не удалось (`unknown` + понятная ошибка). Создавать плейлист
+   * можно только после `missing`: 5xx/429/сеть/битый ответ не доказывают,
+   * что плейлиста нет.
    */
   async function findExisting(uid) {
+    let data;
     try {
-      const data = await api(`/users/${uid}/playlists/list`);
-      const list = Array.isArray(data?.result) ? data.result : [];
-      const wanted = TITLE.toLowerCase();
-      const match = list.find(
-        (item) =>
-          String(item?.title || '')
-            .trim()
-            .toLowerCase() === wanted,
-      );
-      const kind = match?.kind == null ? '' : String(match.kind);
-      if (!kind) return '';
-      const hasCover = match?.cover?.custom === true;
-      persist({ uid, kind, cover: hasCover, updated: Date.now() });
-      // У плейлиста со стандартной обложкой ставим фирменную.
-      if (!hasCover && (await uploadCover(uid, kind))) {
-        persist({ uid, kind, cover: true, updated: Date.now() });
-      }
-      log('playlist found', uid, kind);
-      return kind;
+      data = await api(`/users/${uid}/playlists/list`);
     } catch (e) {
       log('playlist lookup failed', errorText(e));
-      return '';
+      return { status: 'unknown', error: errorText(e) };
     }
+    const list = Array.isArray(data?.result) ? data.result : null;
+    if (!list) {
+      log('playlist lookup malformed');
+      return {
+        status: 'unknown',
+        error: 'Яндекс Музыка вернула некорректный список плейлистов — повторите попытку',
+      };
+    }
+    const wanted = TITLE.toLowerCase();
+    const matches = list.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        String(item.title || '')
+          .trim()
+          .toLowerCase() === wanted,
+    );
+    if (!matches.length) return { status: 'missing' };
+    const match = matches.find(
+      (item) =>
+        item.kind != null && typeof item.kind !== 'object' && String(item.kind).trim() !== '',
+    );
+    if (!match) {
+      return {
+        status: 'unknown',
+        error: 'В списке плейлистов нет ID подходящего плейлиста — повторите попытку',
+      };
+    }
+    const kind = String(match.kind);
+    const hasCover = match.cover?.custom === true;
+    persist({ uid, kind, cover: hasCover, updated: Date.now() });
+    // У плейлиста со стандартной обложкой ставим фирменную (только если
+    // аккаунт всё ещё тот же: фоновая операция не должна менять чужой UI).
+    if (
+      !hasCover &&
+      currentUid() === uid &&
+      state?.uid === uid &&
+      state.kind === kind &&
+      (await uploadCover(uid, kind))
+    ) {
+      persist({ uid, kind, cover: true, updated: Date.now() });
+    }
+    log('playlist found', uid, kind);
+    return { status: 'found', kind };
   }
 
   /**
@@ -384,15 +501,8 @@ export function createPlaylist(options) {
    * становится мусорным (например kind=1005) — его нужно сбросить.
    */
   async function sync(force = false) {
-    const uid = currentUid();
-    if (!uid) {
-      if (state) clearState('no-uid');
-      return status();
-    }
-    if (state && state.uid !== uid) {
-      clearState('uid-changed');
-    }
-    if (!state?.kind) return status();
+    const uid = ensureAccount();
+    if (!uid || !state?.kind) return status();
     if (!force && Date.now() - verifiedAt < VERIFY_TTL) return status();
     // Один запрос за раз: таймер и открытие панели могут совпасть.
     if (syncing) return status();
@@ -400,9 +510,13 @@ export function createPlaylist(options) {
     try {
       const kind = state.kind;
       const ok = await exists(uid, kind);
+      if (currentUid() !== uid) {
+        ensureAccount();
+        return status();
+      }
       // Пока шёл запрос, состояние могло измениться (другой аккаунт/плейлист).
       if (state?.kind !== kind || state?.uid !== uid) return status();
-      if (ok === false) clearState('deleted-remotely');
+      if (ok === false) clearState('deleted-remotely', uid);
       else if (ok === true) verifiedAt = Date.now();
     } finally {
       syncing = false;
@@ -412,42 +526,113 @@ export function createPlaylist(options) {
 
   /** Гарантирует существование плейлиста; возвращает его kind. */
   async function ensure(force = false) {
-    const uid = currentUid();
+    const uid = ensureAccount();
     if (!uid) throw new Error('Не удалось определить аккаунт Яндекс Музыки');
+    const st = state && state.uid === uid ? state : null;
 
-    if (state && state.uid !== uid) {
-      clearState('uid-changed');
-    }
-
-    if (!force && state && state.uid === uid && state.kind) {
+    if (!force && st?.kind) {
       // Даже с сохранённым kind проверяем реальность плейлиста (TTL/ручное удаление).
       if (Date.now() - verifiedAt >= VERIFY_TTL) {
-        const ok = await exists(uid, state.kind);
+        const ok = await exists(uid, st.kind);
+        if (currentUid() !== uid) {
+          ensureAccount();
+          throw new Error('Аккаунт сменился — повторите добавление');
+        }
         if (ok === false) {
-          clearState('deleted-remotely');
+          clearState('deleted-remotely', uid);
         } else if (ok === true) {
           verifiedAt = Date.now();
-          return state.kind;
+          return st.kind;
         } else {
           // Не удалось проверить (сеть/401) — используем кэш, но не помечаем свежим.
-          return state.kind;
+          return st.kind;
         }
       } else {
-        return state.kind;
+        return st.kind;
       }
     }
 
     const existing = await findExisting(uid);
-    if (existing) return existing;
-    return createPlaylist(uid);
+    if (currentUid() !== uid) {
+      ensureAccount();
+      throw new Error('Аккаунт сменился — повторите добавление');
+    }
+    if (existing.status === 'found') return existing.kind;
+    if (existing.status === 'unknown') {
+      const cached = state && state.uid === uid && state.kind ? state.kind : '';
+      if (cached && !force) return cached;
+      throw new Error(existing.error || 'Не удалось проверить список плейлистов — повторите');
+    }
+    const kind = await createPlaylist(uid);
+    if (currentUid() !== uid) {
+      ensureAccount();
+      throw new Error('Аккаунт сменился — повторите добавление');
+    }
+    return kind;
+  }
+
+  /**
+   * Старые глобальные отметки переносим только когда сохранённое состояние
+   * явно принадлежит текущему UID. После переноса legacy-ключ удаляется,
+   * чтобы следующий аккаунт не получил чужие отметки.
+   */
+  function migrateLegacyAdded(uid) {
+    let own;
+    try {
+      own = storage?.getItem(addedKey(uid)) ?? null;
+    } catch {
+      own = null;
+    }
+    if (own != null) return own;
+    // v2-состояние этого UID тоже явно подтверждает принадлежность отметок.
+    const ownState = readJson(storage, stateKey(uid));
+    let owner = Number(ownState?.uid) || 0;
+    let hasState = !!ownState && owner === uid && String(ownState.kind || '');
+    if (!hasState) {
+      const legacyState = readJson(storage, STATE_KEY);
+      owner = Number(legacyState?.uid) || 0;
+      hasState = !!legacyState && owner === uid && String(legacyState.kind || '');
+    }
+    if (!hasState) return null;
+    let legacy;
+    try {
+      legacy = storage?.getItem(ADDED_KEY) ?? null;
+    } catch {
+      legacy = null;
+    }
+    if (legacy == null) return null;
+    try {
+      storage?.setItem(addedKey(uid), legacy);
+    } catch {
+      /* хранилище недоступно для записи — прочитаем legacy как есть */
+    }
+    let copied;
+    try {
+      copied = storage?.getItem(addedKey(uid)) ?? null;
+    } catch {
+      copied = null;
+    }
+    if (copied != null) {
+      try {
+        storage?.removeItem(ADDED_KEY);
+      } catch {
+        /* уже удалено */
+      }
+      return copied;
+    }
+    return legacy;
   }
 
   function addedMap() {
-    let rawText;
-    try {
-      rawText = storage?.getItem(ADDED_KEY) ?? null;
-    } catch {
-      rawText = null;
+    const uid = ensureAccount();
+    let rawText = null;
+    if (uid) {
+      try {
+        rawText = storage?.getItem(addedKey(uid)) ?? null;
+        if (rawText == null) rawText = migrateLegacyAdded(uid);
+      } catch {
+        rawText = null;
+      }
     }
     if (addedCacheMap && addedCacheRaw === rawText) return { ...addedCacheMap };
     let raw;
@@ -484,9 +669,11 @@ export function createPlaylist(options) {
   }
 
   function saveAdded(map) {
+    const uid = ensureAccount();
+    if (!uid) return;
     const text = JSON.stringify(map);
     try {
-      storage?.setItem(ADDED_KEY, text);
+      storage?.setItem(addedKey(uid), text);
       addedCacheRaw = text;
       addedCacheMap = map;
     } catch {
@@ -501,6 +688,7 @@ export function createPlaylist(options) {
    * @param {{trackId?: string, name?: string}} [meta]
    */
   function markAdded(id, meta = {}) {
+    if (!ensureAccount()) return;
     const added = addedMap();
     const prev = added[String(id)];
     added[String(id)] = {
@@ -512,6 +700,7 @@ export function createPlaylist(options) {
   }
 
   function unmarkAdded(id) {
+    if (!ensureAccount()) return false;
     const added = addedMap();
     if (!(String(id) in added)) return false;
     delete added[String(id)];
@@ -520,11 +709,34 @@ export function createPlaylist(options) {
   }
 
   function addedIds() {
+    if (!ensureAccount()) return [];
     return Object.keys(addedMap());
   }
 
   function alreadyAdded(id) {
+    if (!ensureAccount()) return false;
     return !!addedMap()[String(id)];
+  }
+
+  /** Сбрасывает локальные отметки только указанного (по умолчанию текущего) аккаунта. */
+  function clearAddedMarks(uid = loadedUid) {
+    const target = Number(uid) || ensureAccount();
+    if (!target) return;
+    try {
+      storage?.removeItem(addedKey(target));
+      const ownState = readJson(storage, stateKey(target));
+      const legacyState = readJson(storage, STATE_KEY);
+      const legacyOurs =
+        (!!ownState && (Number(ownState.uid) || 0) === target) ||
+        (!!legacyState && (Number(legacyState.uid) || 0) === target);
+      if (legacyOurs) storage?.removeItem(ADDED_KEY);
+    } catch {
+      /* не критично */
+    }
+    if (target === loadedUid) {
+      addedCacheRaw = null;
+      addedCacheMap = null;
+    }
   }
 
   /* ── состав плейлиста на сервере: удаление и самолечение ── */
@@ -611,17 +823,23 @@ export function createPlaylist(options) {
    * Вызывается из boot по таймеру; один запрос на TRACKS_TTL.
    */
   async function healAdded() {
-    const uid = currentUid();
-    if (!uid || !state?.kind || state.uid !== uid) return false;
+    const uid = ensureAccount();
+    if (!uid || !state?.kind) return false;
+    const kind = state.kind;
     const added = addedMap();
     const ids = Object.keys(added);
     if (!ids.length) return false;
     let fetched;
     try {
-      fetched = await fetchPlaylist(uid, state.kind);
+      fetched = await fetchPlaylist(uid, kind);
     } catch {
       return false;
     }
+    if (currentUid() !== uid) {
+      ensureAccount();
+      return false;
+    }
+    if (state?.uid !== uid || state?.kind !== kind) return false;
     let changed = false;
     for (const id of ids) {
       const meta = added[id];
@@ -646,14 +864,22 @@ export function createPlaylist(options) {
    * @param {{id: string}} input
    */
   function removeTrack(input) {
+    const queuedUid = ensureAccount();
     const run = async () => {
       const id = String(input?.id || '');
       if (!/^\d{1,20}$/.test(id)) return { ok: false, error: 'Некорректный ID трека' };
-      if (!alreadyAdded(id)) {
-        return { ok: true, alreadyRemoved: true, playlistKind: state?.kind || '' };
-      }
-      const uid = currentUid();
+      const uid = queuedUid;
       if (!uid) return { ok: false, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (ensureAccount() !== uid) {
+        return { ok: false, error: 'Аккаунт сменился — удаление не применено к текущему аккаунту' };
+      }
+      if (!alreadyAdded(id)) {
+        return {
+          ok: true,
+          alreadyRemoved: true,
+          playlistKind: state?.uid === uid ? state.kind || '' : '',
+        };
+      }
       if (!state?.kind || state.uid !== uid) {
         unmarkAdded(id);
         return { ok: true, alreadyRemoved: true, playlistKind: '' };
@@ -666,6 +892,10 @@ export function createPlaylist(options) {
         fetched = await fetchPlaylist(uid, kind, true);
       } catch (e) {
         return { ok: false, error: errorText(e) };
+      }
+      if (currentUid() !== uid) {
+        ensureAccount();
+        return { ok: false, error: 'Аккаунт сменился — удаление не применено к текущему аккаунту' };
       }
       if (!verifiable(fetched.tracks, meta)) {
         return {
@@ -700,10 +930,18 @@ export function createPlaylist(options) {
         });
       } catch (e) {
         if (e?.status === 404) {
-          clearState('remove-404');
+          if (currentUid() !== uid) {
+            ensureAccount();
+            return { ok: false, error: 'Аккаунт сменился — состояние не изменено' };
+          }
+          clearState('remove-404', uid);
           return { ok: true, alreadyRemoved: true, playlistKind: '' };
         }
         return { ok: false, error: errorText(e) };
+      }
+      if (currentUid() !== uid) {
+        ensureAccount();
+        return { ok: false, error: 'Аккаунт сменился — отметка не изменена' };
       }
       unmarkAdded(id);
       tracksCache.at = 0;
@@ -718,11 +956,27 @@ export function createPlaylist(options) {
     return task;
   }
 
-  async function download(url) {
+  async function download(url, opts = {}) {
     // input.url приходит от вызывающего: без allowlist-проверки сюда мог бы
     // уехать любой адрес. Каталог свою проверку уже делает — это второй рубеж.
     if (!audioUrl(url)) throw new Error('Недопустимый адрес аудио');
+    const external = opts?.signal;
+    const abortedError = () => {
+      const err = /** @type {Error & {aborted?: boolean}} */ (new Error('Загрузка отменена'));
+      err.aborted = true;
+      return err;
+    };
+    if (external?.aborted) throw abortedError();
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const onExternalAbort = () => {
+      try {
+        ctrl?.abort();
+      } catch {
+        /* уже завершено */
+      }
+    };
+    if (external?.addEventListener)
+      external.addEventListener('abort', onExternalAbort, { once: true });
     const timer = ctrl
       ? setTimeout(() => {
           try {
@@ -733,6 +987,7 @@ export function createPlaylist(options) {
         }, DOWNLOAD_TIMEOUT_MS)
       : 0;
     const timeoutError = () => new Error('Загрузка восстановленной версии прервана по таймауту');
+    const abortReason = () => (external?.aborted ? abortedError() : timeoutError());
     try {
       const res = await fetchImpl(url, {
         credentials: 'omit',
@@ -766,23 +1021,28 @@ export function createPlaylist(options) {
             if (value) chunks.push(value);
           }
         } catch (e) {
-          if (e?.name === 'AbortError') throw timeoutError();
+          if (e?.name === 'AbortError') throw abortReason();
           throw e;
         }
+        if (external?.aborted) throw abortedError();
         if (!total) throw new Error('Пустой аудиофайл');
         return new Blob(chunks, {
           type: res.headers.get('content-type') || 'audio/mpeg',
         });
       }
       const blob = await res.blob();
+      if (external?.aborted) throw abortedError();
       if (!blob.size) throw new Error('Пустой аудиофайл');
       if (blob.size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
       return blob;
     } catch (e) {
-      if (e?.name === 'AbortError') throw timeoutError();
+      if (e?.name === 'AbortError') throw abortReason();
       throw e;
     } finally {
       if (timer) clearTimeout(timer);
+      if (external?.removeEventListener) {
+        external.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 
@@ -820,16 +1080,33 @@ export function createPlaylist(options) {
     return { trackId: trackId ? String(trackId) : '', name };
   }
 
+  function abortError() {
+    const err = /** @type {Error & {aborted?: boolean}} */ (new Error('Операция отменена'));
+    err.aborted = true;
+    return err;
+  }
+
   /**
-   * Добавляет восстановленную версию трека в «Yunex Uncensored».
    * @param {{id: string, title?: string, artists?: string, url?: string, blob?: Blob}} input
    *   blob — предварительно скачанный вызывающим файл (параллельная
    *   предзагрузка при массовом добавлении); без него файл качается здесь.
+   * @param {{signal?: AbortSignal, onUploadStart?: () => void}} [options]
    */
-  function addTrack(input) {
+  function addTrack(input, options = {}) {
+    // UID фиксируется при постановке в очередь: задача старого аккаунта не
+    // должна уехать в новый, если аккаунт сменился до её выполнения.
+    const queuedUid = ensureAccount();
+    const signal = options?.signal;
+    const isCancelled = () => signal?.aborted === true;
+    const accountChanged = () => ensureAccount() !== queuedUid;
     const run = async () => {
+      if (isCancelled()) return { ok: false, aborted: true, error: 'Операция отменена' };
       const id = String(input?.id || '');
       if (!/^\d{1,20}$/.test(id)) return { ok: false, error: 'Некорректный ID трека' };
+      if (!queuedUid) return { ok: false, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (accountChanged()) {
+        return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+      }
       const record = catalog?.record?.(id) || input;
       // Предзагруженный Blob принимаем только целиком (duck-typing: чужой
       // объект сюда не должен просочиться, размер и slice обязательны).
@@ -847,24 +1124,63 @@ export function createPlaylist(options) {
         } catch {
           /* адрес восстановленной версии недоступен */
         }
+        if (isCancelled()) return { ok: false, aborted: true, error: 'Операция отменена' };
+        if (accountChanged()) {
+          return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+        }
       }
       if (!url && !blob) return { ok: false, error: 'Нет восстановленной версии для этого трека' };
       if (alreadyAdded(id)) {
-        return { ok: true, duplicate: true, playlistKind: state?.kind || '', trackId: '' };
+        return {
+          ok: true,
+          duplicate: true,
+          playlistKind: state?.uid === queuedUid ? state.kind || '' : '',
+          trackId: '',
+        };
       }
       const uid = currentUid();
       if (!uid) return { ok: false, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (uid !== queuedUid) {
+        ensureAccount();
+        return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+      }
       let kind = await ensure();
+      if (isCancelled()) return { ok: false, aborted: true, error: 'Операция отменена' };
+      if (accountChanged()) {
+        return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+      }
+      const uploadOnce = async () => {
+        if (isCancelled()) throw abortError();
+        if (accountChanged()) throw new Error('Аккаунт сменился — добавление остановлено');
+        options?.onUploadStart?.();
+        return uploadTrack(uid, kind, { ...record, id, url }, blob);
+      };
       try {
-        const result = await uploadTrack(uid, kind, { ...record, id, url }, blob);
+        const result = await uploadOnce();
+        if (accountChanged()) {
+          return { ok: false, error: 'Аккаунт сменился — трек не отмечен в текущем аккаунте' };
+        }
         markAdded(id, result);
         return { ok: true, playlistKind: kind, ...result };
       } catch (e) {
+        if (/** @type {any} */ (e)?.aborted) {
+          return { ok: false, aborted: true, error: 'Операция отменена' };
+        }
         // Плейлист мог быть удалён между проверкой и загрузкой.
-        if (e?.status === 404) {
-          clearState('upload-404');
+        if (/** @type {any} */ (e)?.status === 404) {
+          if (accountChanged()) {
+            return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+          }
+          clearState('upload-404', uid);
           kind = await ensure(true);
-          const result = await uploadTrack(uid, kind, { ...record, id, url }, blob);
+          if (isCancelled()) return { ok: false, aborted: true, error: 'Операция отменена' };
+          if (accountChanged()) {
+            return { ok: false, error: 'Аккаунт сменился — добавление остановлено' };
+          }
+          const result = await uploadOnce();
+          if (accountChanged()) {
+            return { ok: false, error: 'Аккаунт сменился — трек не отмечен в текущем аккаунте' };
+          }
           markAdded(id, result);
           return { ok: true, playlistKind: kind, ...result };
         }
@@ -879,17 +1195,6 @@ export function createPlaylist(options) {
     return task;
   }
 
-  /** Полностью сбрасывает локальные отметки «уже добавлен». */
-  function clearAddedMarks() {
-    try {
-      storage?.removeItem(ADDED_KEY);
-    } catch {
-      /* не критично */
-    }
-    addedCacheRaw = null;
-    addedCacheMap = null;
-  }
-
   /**
    * Удаляет ВЕСЬ состав «Yunex Uncensored» на сервере (включая треки,
    * добавленные старой версией без локальных отметок) и сбрасывает отметки.
@@ -898,11 +1203,15 @@ export function createPlaylist(options) {
    * а revision сервер требует актуальную. Сам плейлист не удаляется.
    */
   function clearAll() {
+    const queuedUid = ensureAccount();
     const run = async () => {
-      const uid = currentUid();
+      const uid = queuedUid;
       if (!uid) return { ok: false, removed: 0, error: 'Нужно войти в аккаунт Яндекс Музыки' };
+      if (ensureAccount() !== uid) {
+        return { ok: false, removed: 0, error: 'Аккаунт сменился — очистка не применена' };
+      }
       if (!state?.kind || state.uid !== uid) {
-        clearAddedMarks();
+        clearAddedMarks(uid);
         return { ok: true, removed: 0, playlistKind: '' };
       }
       const kind = state.kind;
@@ -912,6 +1221,13 @@ export function createPlaylist(options) {
       try {
         for (let iter = 0; iter < 1000; iter++) {
           const fetched = await fetchPlaylist(uid, kind, true);
+          if (ensureAccount() !== uid) {
+            return {
+              ok: false,
+              removed,
+              error: 'Аккаунт сменился — очистка остановлена',
+            };
+          }
           const total = fetched.tracks.length;
           if (!total) break;
           if (total >= prevCount) {
@@ -931,10 +1247,17 @@ export function createPlaylist(options) {
             });
           } catch (e) {
             if (/** @type {any} */ (e)?.status === 404) {
-              clearState('clear-404');
+              clearState('clear-404', uid);
               return { ok: true, removed, playlistKind: '' };
             }
             return { ok: false, removed, error: errorText(e) };
+          }
+          if (ensureAccount() !== uid) {
+            return {
+              ok: false,
+              removed,
+              error: 'Аккаунт сменился — очистка остановлена',
+            };
           }
           removed += to;
           tracksCache.at = 0;
@@ -942,9 +1265,9 @@ export function createPlaylist(options) {
       } catch (e) {
         return { ok: false, removed, error: errorText(e) };
       }
-      clearAddedMarks();
+      clearAddedMarks(uid);
       tracksCache.at = 0;
-      notify('track-removed');
+      if (ensureAccount() === uid) notify('track-removed');
       return { ok: true, removed, playlistKind: kind };
     };
     const task = queue.then(run, run).catch((e) => ({
@@ -960,8 +1283,9 @@ export function createPlaylist(options) {
   }
 
   function status() {
+    ensureAccount();
     return {
-      uid: currentUid(),
+      uid: loadedUid,
       kind: state?.kind || '',
       cover: state?.cover === true,
       title: TITLE,
@@ -983,6 +1307,7 @@ export function createPlaylist(options) {
     applyExternal,
     onChange,
     get state() {
+      ensureAccount();
       return state ? { ...state } : null;
     },
   };

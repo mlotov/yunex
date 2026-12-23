@@ -102,6 +102,7 @@ export function createFast(options) {
     }
     if (!attempts.length) {
       failedUntil = now() + FAIL_TTL;
+      chosen = null;
       return null;
     }
     try {
@@ -110,6 +111,8 @@ export function createFast(options) {
       failedUntil = 0;
       return chosen;
     } catch {
+      // Все зеркала не подошли: старое (даже истёкшее) зеркало не возвращаем.
+      chosen = null;
       failedUntil = now() + FAIL_TTL;
       return null;
     }
@@ -119,9 +122,14 @@ export function createFast(options) {
     if (typeof raw !== 'string' || !RAW.test(raw)) return raw;
     lastRaw = raw;
     if (!mirrorsEnabled()) return raw;
-    if (chosen && now() < chosen.until) {
-      const url = chosen.build(raw);
-      if (url) return url;
+    if (chosen) {
+      if (now() < chosen.until) {
+        const url = chosen.build(raw);
+        if (url) return url;
+      }
+      // TTL истёк — зеркало больше не используем, даже если новая проба
+      // не удалась: в этом же вызове вернётся прямой raw.
+      chosen = null;
     }
     if (now() < failedUntil) return raw;
     if (!picking) {
@@ -130,7 +138,7 @@ export function createFast(options) {
       });
     }
     await picking;
-    if (chosen) {
+    if (chosen && now() < chosen.until) {
       const url = chosen.build(raw);
       if (url) return url;
     }
@@ -234,10 +242,50 @@ export function createFast(options) {
   }
 
   /**
+   * Одиночная Range-проба: true — аудио; false — подтверждённый 404/410;
+   * null — всё неопределённое (HTML/неизвестный MIME, сеть, таймаут, 403/429/5xx).
+   */
+  async function probeAlive(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Range: 'bytes=0-1' },
+        signal: ctrl.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      });
+      const status = res.status;
+      const type = String(res.headers?.get?.('content-type') || '')
+        .trim()
+        .toLowerCase();
+      try {
+        ctrl.abort();
+      } catch {
+        /* уже завершено */
+      }
+      if (status === 404 || status === 410) return false;
+      if (status === 200 || status === 206) {
+        const audio =
+          !type || type.startsWith('audio/') || type.startsWith('application/octet-stream');
+        return audio ? true : null;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Проверка живости источника без чтения тела: Range-запрос на 2 байта.
    * Возвращает true/false только при определённом ответе (404/410 — мёртв;
-   * 200/206 с аудио — жив), при сетевых проблемах и прочих статусах — null:
-   * временный сбой сети не должен помечать запись недоступной.
+   * 200/206 с аудио — жив), при HTML/неизвестном MIME, сетевых проблемах и
+   * прочих статусах — null: временный сбой сети не должен помечать запись
+   * недоступной. Если использовалось зеркало и его проба не подтвердила
+   * жизнь, проверяем прямой raw — ошибка зеркала не порочит источник.
    * @param {string} raw
    */
   async function alive(raw) {
@@ -249,30 +297,18 @@ export function createFast(options) {
       return null;
     }
     if (!url) return null;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 6000);
-    try {
-      const res = await fetchImpl(url, {
-        headers: { Range: 'bytes=0-1' },
-        signal: ctrl.signal,
-        cache: 'no-store',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-      });
-      ctrl.abort();
-      if (res.status === 404 || res.status === 410) return false;
-      if (res.status === 200 || res.status === 206) {
-        const type = String(res.headers?.get?.('content-type') || '').toLowerCase();
-        const audio =
-          !type || type.startsWith('audio/') || type.startsWith('application/octet-stream');
-        return audio;
+    const first = await probeAlive(url);
+    if (url !== raw && first !== true) {
+      if (chosen) {
+        try {
+          if (chosen.build(raw) === url) chosen = null;
+        } catch {
+          chosen = null;
+        }
       }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
+      return probeAlive(raw);
     }
+    return first;
   }
 
   function status() {

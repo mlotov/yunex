@@ -706,3 +706,378 @@ test('стиль обновляется на месте: переживший р
     mod.stop();
   }
 });
+
+test('маршрут: смена страницы во время сбора не собирает ID нового плейлиста', async () => {
+  const doc = new FakeDoc();
+  doc.location = { href: 'https://music.yandex.ru/users/u/playlists/1000' };
+  playlistPage(doc, []);
+  const aIds = ['111', '222', '333', '444', '555', '666'];
+  const bIds = ['911', '922', '933', '944'];
+  let current = aIds;
+  let top = 0;
+  const scroller = new FakeEl('div');
+  scroller.clientHeight = 500;
+  scroller.scrollHeight = 3000;
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => top,
+    set: (v) => {
+      top = v;
+    },
+  });
+  doc.body.append(scroller);
+  const wrapper = new FakeEl('div');
+  wrapper.clientHeight = 100;
+  wrapper.scrollHeight = 9999;
+  Object.defineProperty(wrapper, 'scrollTop', { get: () => 0, set: () => {} });
+  scroller.append(wrapper);
+  const mkAnchors = (list) =>
+    list.map((id) => {
+      const a = new FakeEl('a');
+      a.setAttribute('href', `/album/track?albumId=1&trackId=${id}`);
+      a.parentElement = wrapper;
+      return a;
+    });
+  const aAnchors = mkAnchors(aIds);
+  const bAnchors = mkAnchors(bIds);
+  Object.defineProperty(doc, 'anchors', {
+    get() {
+      if (current !== aIds) return bAnchors;
+      const win = Math.floor((scroller.scrollTop || 0) / 300);
+      return aAnchors.slice(win * 2, win * 2 + 2);
+    },
+  });
+  const added = [];
+  const statuses = [];
+  const { mod } = makeHeader(doc, {
+    catalog: { has: () => true },
+    playlist: {
+      addTrack: async (input) => {
+        added.push(input.id);
+        return { ok: true };
+      },
+    },
+    onStatus: (t, e) => statuses.push({ t, e: !!e }),
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    const bolt = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    bolt._handlers.click(clickEv);
+    await sleep(120);
+    current = bIds;
+    doc.location.href = 'https://music.yandex.ru/users/u/playlists/2000';
+    for (let i = 0; i < 30 && !statuses.some((s) => s.t.startsWith('Операция остановлена')); i++) {
+      await sleep(50);
+    }
+    await sleep(250);
+    assert.ok(
+      added.length > 0 && added.some((id) => aIds.includes(id)),
+      'часть A успела до перехода',
+    );
+    assert.equal(
+      added.some((id) => bIds.includes(id)),
+      false,
+      'ID нового плейлиста не попали в операцию A',
+    );
+    assert.equal(
+      statuses.some((s) => /Готово/.test(s.t)),
+      false,
+      'нет ложного итога «Готово» для нового плейлиста',
+    );
+    assert.ok(
+      statuses.some((s) => /Операция остановлена/.test(s.t)),
+      'показано, что операция остановлена',
+    );
+    assert.equal(mod.status().busy, false, 'busy сброшен');
+    const btn = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    assert.equal(btn.disabled, false, 'кнопка снова доступна');
+  } finally {
+    mod.stop();
+  }
+});
+
+test('маршрут: смена страницы во время скачивания отменяет задачи и слоты', async () => {
+  const doc = new FakeDoc();
+  doc.location = { href: 'https://music.yandex.ru/users/u/playlists/1000' };
+  const ids = ['111', '222', '333', '444', '555', '666'];
+  playlistPage(doc, ids);
+  const started = [];
+  const added = [];
+  let aborted = 0;
+  const statuses = [];
+  const { mod } = makeHeader(doc, {
+    catalog: {
+      has: () => true,
+      record: (id) => ({ id, url: `https://audio.example/${id}.mp3` }),
+    },
+    playlist: {
+      downloadBlob: (url, opts) =>
+        new Promise((resolve, reject) => {
+          const id = /(\d+)\.mp3/.exec(url)[1];
+          started.push(id);
+          if (!opts?.signal) {
+            resolve({ size: 10, slice() {} });
+            return;
+          }
+          opts.signal.addEventListener(
+            'abort',
+            () => {
+              aborted++;
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+      addTrack: async (input) => {
+        added.push(input.id);
+        return { ok: true };
+      },
+    },
+    onStatus: (t, e) => statuses.push({ t, e: !!e }),
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    const bolt = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    bolt._handlers.click(clickEv);
+    await sleep(50);
+    assert.equal(started.length, 3, 'стартовало не больше лимита');
+    doc.location.href = 'https://music.yandex.ru/users/u/playlists/2000';
+    for (let i = 0; i < 40 && aborted < 3; i++) await sleep(25);
+    await sleep(100);
+    assert.equal(aborted, 3, 'активные скачивания получили abort');
+    assert.equal(started.length, 3, 'новые скачивания из очереди не стартовали');
+    assert.deepEqual(added, [], 'ни один файл не отправлен после отмены');
+    assert.ok(statuses.some((s) => /Операция остановлена/.test(s.t)));
+    assert.equal(mod.status().busy, false);
+  } finally {
+    mod.stop();
+  }
+});
+
+test('маршрут: сигнал отмены передаётся в addTrack и прерывает ожидающую загрузку', async () => {
+  const doc = new FakeDoc();
+  doc.location = { href: 'https://music.yandex.ru/users/u/playlists/1000' };
+  playlistPage(doc, ['111']);
+  let call = null;
+  let signalAborted = false;
+  const statuses = [];
+  const { mod } = makeHeader(doc, {
+    catalog: {
+      has: () => true,
+      record: (id) => ({ id, url: `https://audio.example/${id}.mp3` }),
+    },
+    playlist: {
+      downloadBlob: async () => ({ size: 10, slice() {} }),
+      addTrack: (input, opts) => {
+        call = { id: input.id, hasSignal: !!opts?.signal, blob: !!input.blob };
+        return new Promise((resolve) => {
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              signalAborted = true;
+              resolve({ ok: false, aborted: true });
+            },
+            { once: true },
+          );
+        });
+      },
+    },
+    onStatus: (t, e) => statuses.push({ t, e: !!e }),
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    const bolt = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    bolt._handlers.click(clickEv);
+    await sleep(40);
+    assert.deepEqual(call, { id: '111', hasSignal: true, blob: true });
+    doc.location.href = 'https://music.yandex.ru/users/u/playlists/2000';
+    for (let i = 0; i < 40 && !statuses.some((s) => /Операция остановлена/.test(s.t)); i++) {
+      await sleep(25);
+    }
+    await sleep(40);
+    assert.equal(signalAborted, true, 'addTrack получил отмену');
+    const stopped = statuses.find((s) => /Операция остановлена/.test(s.t));
+    assert.ok(stopped, 'статус остановки показан');
+    assert.match(stopped.t, /передано в загрузку 1|уже завершено/);
+    assert.equal(
+      statuses.some((s) => /Готово/.test(s.t)),
+      false,
+    );
+    assert.equal(mod.status().busy, false);
+  } finally {
+    mod.stop();
+  }
+});
+
+test('слоты держатся до конца addTrack: при зависшей первой загрузке качается не больше трёх', async () => {
+  const doc = new FakeDoc();
+  const ids = ['111', '222', '333', '444', '555', '666'];
+  playlistPage(doc, ids);
+  const downloads = [];
+  const pending = [];
+  const added = [];
+  let signalsOk = true;
+  const { mod, statuses } = makeHeader(doc, {
+    catalog: {
+      has: () => true,
+      record: (id) => ({ id, url: `https://audio.example/${id}.mp3` }),
+    },
+    playlist: {
+      downloadBlob: async (url, opts) => {
+        const id = /(\d+)\.mp3/.exec(url)[1];
+        downloads.push(id);
+        if (!opts?.signal || opts.signal.aborted) signalsOk = false;
+        return { size: 10, slice() {} };
+      },
+      addTrack: (input, opts) => {
+        added.push(input.id);
+        if (!opts?.signal || opts.signal.aborted) signalsOk = false;
+        return new Promise((resolve) => {
+          pending.push({ id: input.id, resolve, blob: !!input.blob });
+        });
+      },
+    },
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    const bolt = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    bolt._handlers.click(clickEv);
+    await sleep(60);
+    assert.equal(downloads.length, 3, 'пока первая загрузка висит, скачано не больше трёх');
+    assert.equal(pending.length, 3, 'три файла ждут завершения addTrack');
+    for (let i = 0; i < ids.length; i++) {
+      for (let k = 0; k < 50 && !pending.length; k++) await sleep(10);
+      assert.ok(pending.length > 0, `есть задача для шага ${i}`);
+      const job = pending.shift();
+      assert.equal(job.blob, true, `задача ${job.id} получила Blob`);
+      job.resolve({ ok: true });
+      await sleep(20);
+      assert.ok(downloads.length <= 3 + i + 1, 'новые скачивания только после освобождения слота');
+    }
+    for (let i = 0; i < 40 && !statuses.some((s) => s.t.startsWith('Готово')); i++) {
+      await sleep(20);
+    }
+    assert.deepEqual([...downloads].sort(), [...ids].sort(), 'все шесть треков скачаны');
+    assert.deepEqual([...added].sort(), [...ids].sort(), 'все шесть отправлены по одному разу');
+    assert.equal(signalsOk, true, 'скачивание и addTrack получили живой AbortSignal');
+    assert.match(statuses.at(-1).t, /добавлено 6/);
+    assert.equal(mod.status().busy, false);
+  } finally {
+    mod.stop();
+  }
+});
+
+test('ошибка скачивания освобождает слот и не блокирует остальные треки', async () => {
+  const doc = new FakeDoc();
+  const ids = ['111', '222', '333', '444', '555'];
+  playlistPage(doc, ids);
+  const downloads = [];
+  const added = [];
+  const { mod, statuses } = makeHeader(doc, {
+    catalog: {
+      has: () => true,
+      record: (id) => ({ id, url: `https://audio.example/${id}.mp3` }),
+    },
+    playlist: {
+      downloadBlob: async (url) => {
+        const id = /(\d+)\.mp3/.exec(url)[1];
+        downloads.push(id);
+        if (id === '222') throw new Error('network down');
+        return { size: 10, slice() {} };
+      },
+      addTrack: async (input) => {
+        added.push({ id: input.id, blob: !!input.blob });
+        if (input.id === '222') return { ok: false, error: 'нет файла' };
+        return { ok: true };
+      },
+    },
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    const bolt = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    bolt._handlers.click(clickEv);
+    for (let i = 0; i < 80 && !statuses.some((s) => s.t.startsWith('Готово')); i++) await sleep(20);
+    assert.deepEqual([...downloads].sort(), [...ids].sort(), 'каждая загрузка была попытка');
+    assert.equal(added.length, ids.length, 'остальные треки не заблокированы');
+    assert.equal(added.find((a) => a.id === '222')?.blob, false, 'упавший файл ушёл без Blob');
+    assert.ok(
+      added.filter((a) => a.id !== '222').every((a) => a.blob),
+      'остальные с Blob',
+    );
+    assert.match(statuses.at(-1).t, /добавлено 4/);
+    assert.match(statuses.at(-1).t, /не удалось 1/);
+    assert.equal(mod.status().busy, false);
+    const btn = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    assert.equal(btn.disabled, false, 'кнопка снова доступна');
+  } finally {
+    mod.stop();
+  }
+});
+
+test('stop и повторный start: старая операция не сбрасывает busy новой и не шлёт Blob', async () => {
+  const doc = new FakeDoc();
+  playlistPage(doc, ['111']);
+  const downloads = [];
+  const added = [];
+  const statuses = [];
+  const resolvers = [];
+  const { mod } = makeHeader(doc, {
+    catalog: {
+      has: () => true,
+      record: (id) => ({ id, url: `https://audio.example/${id}.mp3` }),
+    },
+    playlist: {
+      downloadBlob: (url, opts) => {
+        const id = /(\d+)\.mp3/.exec(url)[1];
+        downloads.push(id);
+        return new Promise((resolve) => {
+          resolvers.push({ resolve, signal: opts?.signal || null });
+        });
+      },
+      addTrack: async (input) => {
+        added.push({ id: input.id, blob: !!input.blob });
+        return { ok: true };
+      },
+    },
+    onStatus: (t, e) => statuses.push({ t, e: !!e }),
+  });
+  mod.start();
+  try {
+    await sleep(30);
+    doc.body.querySelectorAll('.ymu-hbolt')[0]._handlers.click(clickEv);
+    await sleep(30);
+    assert.equal(downloads.length, 1);
+    mod.stop();
+    assert.equal(mod.status().busy, false, 'stop сбросил busy');
+    assert.equal(mod.status().hasButton, false);
+    assert.equal(resolvers[0].signal?.aborted, true, 'скачивание старой операции отменено');
+
+    mod.start();
+    await sleep(30);
+    const bolt2 = doc.body.querySelectorAll('.ymu-hbolt')[0];
+    assert.ok(bolt2, 'кнопка вернулась после повторного start');
+    bolt2._handlers.click(clickEv);
+    await sleep(30);
+    assert.equal(downloads.length, 2, 'новая операция начала новое скачивание');
+    assert.equal(mod.status().busy, true, 'новая операция занята');
+
+    resolvers[0].resolve({ size: 10, slice() {} }); // старая операция завершилась позже
+    await sleep(30);
+    assert.equal(added.length, 0, 'старый Blob не отправлен');
+    assert.equal(mod.status().busy, true, 'старая операция не сбросила busy новой');
+
+    resolvers[1].resolve({ size: 10, slice() {} });
+    for (let i = 0; i < 50 && !statuses.some((s) => s.t.startsWith('Готово')); i++) await sleep(20);
+    assert.deepEqual(added, [{ id: '111', blob: true }], 'отправлена только новая операция');
+    assert.equal(mod.status().busy, false, 'новая операция завершилась');
+    assert.match(statuses.at(-1).t, /добавлено 1/);
+  } finally {
+    mod.stop();
+  }
+});

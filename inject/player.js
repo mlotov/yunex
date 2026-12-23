@@ -198,14 +198,35 @@ export function createPlayer(options) {
         if (!list) return result;
         const urls = new Map((await replacementsPromise).filter(Boolean));
         if (!urls.size) return result;
+        // Нативные записи сохраняют порядок и метаданные; восстановленные
+        // заменяют свою запись на месте (без дублей), а отсутствующие в ответе
+        // дописываются в конце в порядке запроса.
         let changed = false;
-        const next = list.map((entry) => {
+        const seen = new Set();
+        const next = [];
+        for (const entry of list) {
           const key = trackId(entry && entry.trackId);
-          const url = urls.get(key);
-          if (!url) return entry;
+          if (key) {
+            if (seen.has(key)) {
+              changed = true;
+              continue;
+            }
+            seen.add(key);
+          }
+          const url = key ? urls.get(key) : undefined;
+          if (url) {
+            changed = true;
+            next.push(playableInfo(key, url, request.quality));
+          } else {
+            next.push(entry);
+          }
+        }
+        for (const [key, url] of urls) {
+          if (seen.has(key)) continue;
+          seen.add(key);
           changed = true;
-          return playableInfo(key, url, request.quality);
-        });
+          next.push(playableInfo(key, url, request.quality));
+        }
         return changed ? { ...result, [field]: next } : result;
       };
       try {

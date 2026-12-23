@@ -110,3 +110,253 @@ test('исключение важнее глобального, override важ�
   player.setTrackOverride('111', null);
   assert.equal(await player.resolve('111'), null);
 });
+
+function info(id, quality) {
+  const url = `https://normal.example/${id}`;
+  return {
+    trackId: String(id),
+    realId: String(id),
+    quality: quality || 'nq',
+    codec: 'mp3',
+    bitrate: 320,
+    transport: 'raw',
+    gain: false,
+    urls: [url],
+    url,
+    r128: { i: 0, tp: 0 },
+  };
+}
+
+/** Игрок с подменённым прототипом транспорта и управляемым нативным batch. */
+function batchPlayer({
+  v2 = true,
+  catalogIds = ['111', '222'],
+  settings = null,
+  batchResult = null,
+  batchError = null,
+} = {}) {
+  class FakeTransport {}
+  const proto = FakeTransport.prototype;
+  // Исходник функции различается: патч определяет v2 по имени ресурса.
+  const origSingle = v2
+    ? async function getFileInfo() {
+        return 'resources/v2/file-info';
+      }
+    : async function getFileInfo() {
+        return 'get-file-info';
+      };
+  const origBatch = async function getFileInfoBatch() {
+    if (batchError) throw batchError;
+    return typeof batchResult === 'function' ? batchResult() : batchResult;
+  };
+  proto.getFileInfo = origSingle;
+  proto.getFileInfoBatch = origBatch;
+  const factory = function getFileInfoBatchModule() {
+    return { FakeTransport };
+  };
+  const req = () => ({ FakeTransport });
+  req.m = { mod: factory };
+  const chunks = [];
+  chunks.push = (item) => {
+    item[2](req);
+    return 0;
+  };
+  const win = { setTimeout: () => 1, clearTimeout: () => {}, webpackChunk_N_E: chunks };
+  const doc = { addEventListener() {}, removeEventListener() {} };
+  const catalog = {
+    url: async (id, options) =>
+      options?.force ? `https://force.example/${id}` : `https://normal.example/${id}`,
+    record: (id) => ({ id, title: 'Трек ' + id, artists: 'Артист', synthetic: false }),
+  };
+  const player = createPlayer({ catalog, fast: null, settings, window: win, document: doc });
+  player.setCatalog(catalogIds, true);
+  player.refresh();
+  assert.notEqual(proto.getFileInfoBatch, origBatch, 'batch-обёртка установлена');
+  return { player, proto, origBatch, instance: new FakeTransport() };
+}
+
+test('player: batch v2 заменяет present, дописывает missing и хранит порядок', async () => {
+  const { proto, instance } = batchPlayer({
+    v2: true,
+    catalogIds: ['111', '222'],
+    batchResult: {
+      fileInfos: [
+        { trackId: 333, title: 'keep', native: true },
+        { trackId: '111', old: 1 },
+        { trackId: 444, title: 'keep2' },
+      ],
+      responseTime: 42,
+      extra: 'ok',
+    },
+  });
+  const res = await proto.getFileInfoBatch.call(instance, {
+    trackIds: [222, 111, 333, 444],
+    quality: 'hq',
+  });
+  assert.equal(res.responseTime, 42, 'служебные поля ответа сохранены');
+  assert.equal(res.extra, 'ok');
+  assert.deepEqual(
+    res.fileInfos.map((e) => e.trackId),
+    [333, '111', 444, '222'],
+    'порядок нативных записей сохранён, missing дописан в конце',
+  );
+  assert.deepEqual(res.fileInfos[0], { trackId: 333, title: 'keep', native: true });
+  assert.deepEqual(res.fileInfos[2], { trackId: 444, title: 'keep2' });
+  assert.deepEqual(res.fileInfos[1], info('111', 'hq'), 'present заменён восстановленным');
+  assert.deepEqual(res.fileInfos[3], info('222', 'hq'), 'missing восстановленный дописан');
+});
+
+test('player: batch legacy (downloadInfos) работает так же, как v2', async () => {
+  const { proto, instance } = batchPlayer({
+    v2: false,
+    catalogIds: ['111', '222'],
+    batchResult: {
+      downloadInfos: [{ trackId: 333, title: 'keep' }, { trackId: '111' }],
+      responseTime: 9,
+    },
+  });
+  const res = await proto.getFileInfoBatch.call(instance, {
+    trackIds: [111, 222, 333],
+    quality: 'nq',
+  });
+  assert.equal(res.responseTime, 9);
+  assert.equal(res.fileInfos, undefined, 'legacy-поле не подменяется на v2');
+  assert.deepEqual(
+    res.downloadInfos.map((e) => e.trackId),
+    [333, '111', '222'],
+  );
+  assert.deepEqual(res.downloadInfos[0], { trackId: 333, title: 'keep' });
+  assert.deepEqual(res.downloadInfos[1], info('111', 'nq'));
+  assert.deepEqual(res.downloadInfos[2], info('222', 'nq'));
+});
+
+test('player: пустой batch заполняется всеми восстановленными ID без дублей', async () => {
+  for (const v2 of [true, false]) {
+    const field = v2 ? 'fileInfos' : 'downloadInfos';
+    const { proto, instance } = batchPlayer({
+      v2,
+      catalogIds: ['111', '222'],
+      batchResult: { [field]: [], responseTime: 5 },
+    });
+    const res = await proto.getFileInfoBatch.call(instance, {
+      trackIds: ['111', '111', '222'],
+      quality: 'hq',
+    });
+    assert.equal(res.responseTime, 5);
+    assert.deepEqual(
+      res[field].map((e) => e.trackId),
+      ['111', '222'],
+      `${field}: пустой массив дополнен, повтор запроса не дублируется`,
+    );
+    assert.deepEqual(res[field][0], info('111', 'hq'));
+    assert.deepEqual(res[field][1], info('222', 'hq'));
+  }
+});
+
+test('player: повторяющийся ID в ответе не дублируется', async () => {
+  const { proto, instance } = batchPlayer({
+    v2: true,
+    catalogIds: ['111'],
+    batchResult: {
+      fileInfos: [
+        { trackId: 333, src: 'a' },
+        { trackId: '111', src: 'b' },
+        { trackId: 333, src: 'c' },
+        { trackId: '111', src: 'd' },
+      ],
+    },
+  });
+  const res = await proto.getFileInfoBatch.call(instance, { trackIds: ['111', '333'] });
+  assert.deepEqual(
+    res.fileInfos.map((e) => e.trackId),
+    [333, '111'],
+    'дубликаты схлопнуты, первая нативная запись остаётся',
+  );
+  assert.deepEqual(res.fileInfos[0], { trackId: 333, src: 'a' });
+  assert.deepEqual(res.fileInfos[1], info('111'));
+});
+
+test('player: batch уважает override, исключения и неизвестные ID', async () => {
+  const settings = {
+    isExcluded: (rec) => String(rec.id) === '111',
+  };
+  const { player, proto, instance } = batchPlayer({
+    v2: true,
+    catalogIds: ['111', '222', '333'],
+    settings,
+    batchResult: {
+      fileInfos: [
+        { trackId: 111, src: 'native-keep' },
+        { trackId: 333, src: 'to-replace' },
+        { trackId: 444, src: 'unknown-keep' },
+      ],
+    },
+  });
+  player.setTrackOverride('222', false);
+  const res = await proto.getFileInfoBatch.call(instance, {
+    trackIds: ['111', '222', '333', '555'],
+  });
+  assert.deepEqual(
+    res.fileInfos.map((e) => e.trackId),
+    [111, '333', 444],
+    'исключённый/выключенный/неизвестный не дописываются',
+  );
+  assert.deepEqual(res.fileInfos[0], { trackId: 111, src: 'native-keep' });
+  assert.deepEqual(res.fileInfos[1], info('333'));
+  assert.deepEqual(res.fileInfos[2], { trackId: 444, src: 'unknown-keep' });
+});
+
+test('player: при выключенной антицензуре batch возвращает нативный ответ как есть', async () => {
+  const raw = { fileInfos: [{ trackId: 111, src: 'native' }] };
+  const { player, proto, instance } = batchPlayer({
+    v2: true,
+    catalogIds: ['111'],
+    batchResult: raw,
+  });
+  player.setCatalog(['111'], false);
+  const res = await proto.getFileInfoBatch.call(instance, { trackIds: ['111'] });
+  assert.equal(res, raw);
+  assert.deepEqual(res, { fileInfos: [{ trackId: 111, src: 'native' }] });
+});
+
+test('player: неожиданный формат batch не меняется', async () => {
+  for (const v2 of [true, false]) {
+    const field = v2 ? 'fileInfos' : 'downloadInfos';
+    const raw = { [field]: { not: 'array' }, responseTime: 1 };
+    const { proto, instance } = batchPlayer({
+      v2,
+      catalogIds: ['111'],
+      batchResult: raw,
+    });
+    const res = await proto.getFileInfoBatch.call(instance, { trackIds: ['111'] });
+    assert.equal(res, raw, `${field}: без массива ответ не переписывается`);
+    assert.deepEqual(res, { [field]: { not: 'array' }, responseTime: 1 });
+  }
+});
+
+test('player: rejection batch возвращает доступные восстановленные записи', async () => {
+  for (const v2 of [true, false]) {
+    const field = v2 ? 'fileInfos' : 'downloadInfos';
+    const { proto, instance } = batchPlayer({
+      v2,
+      catalogIds: ['111'],
+      batchError: new Error('native batch down'),
+    });
+    const res = await proto.getFileInfoBatch.call(instance, { trackIds: ['111', '333'] });
+    assert.equal(res[field].length, 1, `${field}: только известный восстановленный ID`);
+    assert.deepEqual(res[field][0], info('111'));
+    if (!v2) {
+      assert.equal(res.responseTime, 0);
+      assert.equal(res.url, '');
+    }
+  }
+  const { proto, instance } = batchPlayer({
+    v2: true,
+    catalogIds: [],
+    batchError: new Error('native batch down'),
+  });
+  await assert.rejects(
+    proto.getFileInfoBatch.call(instance, { trackIds: ['333'] }),
+    /native batch down/,
+  );
+});

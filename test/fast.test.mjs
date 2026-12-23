@@ -128,7 +128,31 @@ test('alive: 404 — мёртв, аудио-ответ — жив, прочее 
       headers: { get: () => 'text/html' },
     }),
   );
-  assert.equal(await html200.alive(RAW_URL), false, 'не-аудио — не та запись');
+  assert.equal(await html200.alive(RAW_URL), null, 'HTML — неопределённо, не «мёртв»');
+
+  const html206 = mk(async () =>
+    fakeResponse({
+      status: 206,
+      headers: { get: () => 'text/html; charset=utf-8' },
+    }),
+  );
+  assert.equal(await html206.alive(RAW_URL), null);
+
+  for (const status of [403, 429, 503]) {
+    const transient = mk(async () => fakeResponse({ status }));
+    assert.equal(await transient.alive(RAW_URL), null, `${status} — временный сбой`);
+  }
+
+  const audio200 = mk(async () =>
+    fakeResponse({ status: 200, headers: { get: () => 'audio/mpeg' } }),
+  );
+  assert.equal(await audio200.alive(RAW_URL), true);
+  const noMime = mk(async () => fakeResponse({ status: 206, headers: { get: () => null } }));
+  assert.equal(await noMime.alive(RAW_URL), true, 'отсутствующий MIME принимается');
+  const octet = mk(async () =>
+    fakeResponse({ status: 200, headers: { get: () => 'application/octet-stream' } }),
+  );
+  assert.equal(await octet.alive(RAW_URL), true);
 
   const network = mk(async () => {
     throw new Error('offline');
@@ -137,4 +161,97 @@ test('alive: 404 — мёртв, аудио-ответ — жив, прочее 
 
   const foreign = mk(async () => fakeResponse());
   assert.equal(await foreign.alive('https://evil.example/x.mp3'), null);
+});
+
+test('alive: таймаут Range-пробы — null, а не подтверждённая смерть', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let aborted = false;
+  const fast = createFast({
+    settings: { all: () => ({ mirrors: false }) },
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener(
+          'abort',
+          () => {
+            aborted = true;
+            reject(new Error('aborted'));
+          },
+          { once: true },
+        );
+      }),
+  });
+  const pending = fast.alive(RAW_URL);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  t.mock.timers.tick(6000);
+  assert.equal(await pending, null);
+  assert.equal(aborted, true);
+});
+
+test('зеркала: истёкший chosen после провала новой пробы сразу отдаёт raw', async () => {
+  let time = 1000;
+  let allow = true;
+  const seen = [];
+  const fast = createFast({
+    settings: { all: () => ({ mirrors: true }) },
+    now: () => time,
+    fetchImpl: async (url) => {
+      seen.push(String(url));
+      if (allow && String(url).includes('ghfast.top')) return fakeResponse();
+      return fakeResponse({ status: 500 });
+    },
+  });
+  const first = await fast.resolve(RAW_URL);
+  assert.match(String(first), /^https:\/\/ghfast\.top\//);
+  assert.equal(fast.status().mirror, 'ghfast.top');
+
+  allow = false;
+  time += 30 * 60 * 1000 + 1;
+  const callsBefore = seen.length;
+  const second = await fast.resolve(RAW_URL);
+  assert.equal(second, RAW_URL, 'в текущем же запросе возвращён прямой raw');
+  assert.ok(seen.length > callsBefore, 'новая проба зеркал была выполнена');
+  assert.equal(fast.status().mirror, null, 'истёкшее зеркало очищено');
+});
+
+test('alive: ошибка/HTML зеркала перепроверяется на raw и не порочит источник', async () => {
+  const run = async (mirrorAliveStatus, mirrorAliveType, rawStatus) => {
+    const counts = {};
+    let rawCalls = 0;
+    const fast = createFast({
+      settings: { all: () => ({ mirrors: true }) },
+      fetchImpl: async (url) => {
+        const text = String(url);
+        counts[text] = (counts[text] || 0) + 1;
+        if (text === RAW_URL) {
+          rawCalls++;
+          return fakeResponse({ status: rawStatus });
+        }
+        if (text.includes('ghfast.top')) {
+          if (counts[text] === 1) return fakeResponse();
+          return fakeResponse({
+            status: mirrorAliveStatus,
+            headers: { get: () => mirrorAliveType },
+          });
+        }
+        return fakeResponse({ status: 500 });
+      },
+    });
+    const ok = await fast.alive(RAW_URL);
+    return { ok, rawCalls, mirror: fast.status().mirror };
+  };
+
+  const html = await run(200, 'text/html', 200);
+  assert.equal(html.ok, true, 'HTML зеркала не делает источник мёртвым: raw жив');
+  assert.equal(html.rawCalls, 1, 'прямой raw проверен повторно');
+  assert.equal(html.mirror, null, 'неподтверждённое зеркало сброшено');
+
+  const dead = await run(404, 'text/html', 404);
+  assert.equal(dead.ok, false, '404/410 подтверждается только на raw');
+  assert.equal(dead.rawCalls, 1);
+  assert.equal(dead.mirror, null);
+
+  const mirrorOk = await run(206, 'audio/mpeg', 200);
+  assert.equal(mirrorOk.ok, true);
+  assert.equal(mirrorOk.mirror, 'ghfast.top', 'живое зеркало сохранено');
+  assert.equal(mirrorOk.rawCalls, 0, 'при живом зеркале raw не дёргается');
 });

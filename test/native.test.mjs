@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNative } from '../inject/native.js';
 
-function fakeNative() {
+function fakeNative(extra = {}) {
   const captured = {};
   const sonata = {
     state: { playerState: {}, queueState: {} },
@@ -11,6 +11,7 @@ function fakeNative() {
     },
     togglePause: async () => {},
     getState: () => ({ playerState: { status: {} }, queueState: {} }),
+    ...extra,
   };
   const fiber = {
     return: null,
@@ -68,4 +69,52 @@ test('play: пустой список отклоняется', async () => {
   const { native } = fakeNative();
   const r = await native.play([], 0);
   assert.equal(r.ok, false);
+});
+
+test('reload: отсутствие плеера/контроллера/метода возвращает false, не бросает', async () => {
+  const empty = createNative({
+    document: { querySelectorAll: () => [] },
+    now: () => 0,
+  });
+  assert.equal(await empty.reload(), false);
+
+  const noController = fakeNative();
+  assert.equal(await noController.native.reload(), false, 'нет playbackController');
+
+  const noPlayback = fakeNative({ playbackController: {} });
+  assert.equal(await noPlayback.native.reload(), false, 'нет getPlayback');
+
+  const noMedia = fakeNative({
+    playbackController: { getPlayback: () => ({}) },
+  });
+  assert.equal(await noMedia.native.reload(), false, 'нет mediaController.reload');
+
+  const throws = fakeNative({
+    playbackController: {
+      getPlayback() {
+        throw new Error('boom');
+      },
+    },
+  });
+  assert.equal(await throws.native.reload(), false, 'ошибка getPlayback не роняет UI');
+});
+
+test('reload: успешный reload — true, false/rejection/throw — false', async () => {
+  const make = (reload) =>
+    fakeNative({
+      playbackController: {
+        getPlayback: () => ({ mediaController: { reload } }),
+      },
+    }).native;
+
+  assert.equal(await make(async () => true).reload(), true);
+  assert.equal(await make(async () => undefined).reload(), true);
+  assert.equal(await make(async () => false).reload(), false);
+  assert.equal(await make(async () => Promise.reject(new Error('нет сети'))).reload(), false);
+  assert.equal(
+    await make(() => {
+      throw new Error('sync');
+    }).reload(),
+    false,
+  );
 });

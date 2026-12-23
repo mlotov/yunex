@@ -247,10 +247,22 @@ export function createNative(options = {}) {
   function reload() {
     const s = find();
     if (!s) return Promise.resolve(false);
+    let pb;
     try {
-      const pb = s.playbackController.getPlayback();
-      return Promise.resolve(pb.mediaController.reload()).then(
-        () => true,
+      const playback = s.playbackController;
+      if (!playback || typeof playback.getPlayback !== 'function') {
+        return Promise.resolve(false);
+      }
+      pb = playback.getPlayback();
+    } catch {
+      return Promise.resolve(false);
+    }
+    const media = pb?.mediaController;
+    const reloadMedia = media?.reload;
+    if (typeof reloadMedia !== 'function') return Promise.resolve(false);
+    try {
+      return Promise.resolve(reloadMedia.call(media)).then(
+        (value) => value !== false,
         () => false,
       );
     } catch {

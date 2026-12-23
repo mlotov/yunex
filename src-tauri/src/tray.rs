@@ -65,7 +65,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         "check_updates",
         "Проверять обновления автоматически",
         true,
-        true,
+        false,
         None::<&str>,
     )?;
     let notifications = CheckMenuItem::with_id(

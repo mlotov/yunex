@@ -216,10 +216,108 @@ export function createPlaylistHeader(options) {
   let interval = 0;
   let running = false;
   let busy = false;
-  /** Поколение операции добавления: stop() инкрементит, чтобы отменять летящие задачи. */
+  /** Поколение операции добавления: stop()/смена маршрута увеличивают его. */
   let opSeq = 0;
+  /** @type {null | {seq: number, route: string, cancelled: boolean, reported: boolean, reason: string, controller: AbortController|null, added: number, dup: number, fail: number, startedUploads: number}} */
+  let active = null;
+  let routeTimer = 0;
+  /** Слоты удерживаются от начала скачивания до завершения playlist.addTrack(). */
+  let dlActive = 0;
+  /** @type {Array<{ctx: any, resolve: (ok: boolean) => void}>} */
+  const dlWaiters = [];
   /** @type {HTMLButtonElement|null} */
   let headerBtn = null;
+
+  function routeKey() {
+    try {
+      return String(doc.location?.href ?? '');
+    } catch {
+      return '';
+    }
+  }
+
+  function stopRouteWatch() {
+    if (routeTimer) globalThis.clearInterval(routeTimer);
+    routeTimer = 0;
+  }
+
+  function isCurrent(ctx) {
+    return !!ctx && active === ctx && !ctx.cancelled && ctx.seq === opSeq;
+  }
+
+  /** false, если операция уже отменена/устарела; при живой операции ловит смену маршрута. */
+  function routeStillCurrent(ctx) {
+    if (!isCurrent(ctx)) return false;
+    if (routeKey() !== ctx.route) {
+      cancelActive('route-changed');
+      return false;
+    }
+    return true;
+  }
+
+  function reportCancelled(ctx) {
+    if (!ctx || ctx.reported) return;
+    ctx.reported = true;
+    if (ctx.reason !== 'route-changed') return;
+    const parts = [`уже завершено: добавлено ${ctx.added}`];
+    if (ctx.dup) parts.push(`уже было ${ctx.dup}`);
+    if (ctx.fail) parts.push(`не удалось ${ctx.fail}`);
+    if (ctx.startedUploads) {
+      parts.push(
+        `передано в загрузку ${ctx.startedUploads} — уже начатые могут завершиться на сервере`,
+      );
+    }
+    onStatus('Операция остановлена: страница изменилась; ' + parts.join(', '), true);
+  }
+
+  function releaseSlot() {
+    dlActive = Math.max(0, dlActive - 1);
+    while (dlActive < DOWNLOAD_CONCURRENCY && dlWaiters.length) {
+      const waiter = dlWaiters.shift();
+      if (!isCurrent(waiter.ctx)) {
+        waiter.resolve(false);
+        continue;
+      }
+      dlActive++;
+      waiter.resolve(true);
+    }
+  }
+
+  /** Отменяет активную операцию: летящие задачи больше не получают слот и не шлют новые файлы. */
+  function cancelActive(reason) {
+    const ctx = active;
+    if (!ctx) return;
+    ctx.cancelled = true;
+    ctx.reason = reason;
+    opSeq++;
+    active = null;
+    stopRouteWatch();
+    busy = false;
+    setBusy(null);
+    try {
+      ctx.controller?.abort();
+    } catch {
+      /* уже отменён */
+    }
+    // Разбудить ожидающих слот: они увидят отмену и завершатся без скачивания.
+    for (let i = dlWaiters.length - 1; i >= 0; i--) {
+      if (dlWaiters[i].ctx !== ctx) continue;
+      const waiter = dlWaiters.splice(i, 1)[0];
+      waiter.resolve(false);
+    }
+    reportCancelled(ctx);
+  }
+
+  function startRouteWatch(ctx) {
+    stopRouteWatch();
+    routeTimer = globalThis.setInterval(() => {
+      if (!isCurrent(ctx)) {
+        stopRouteWatch();
+        return;
+      }
+      if (routeKey() !== ctx.route) cancelActive('route-changed');
+    }, 100);
+  }
 
   function enabled() {
     return settings.all().enabled === true;
@@ -436,15 +534,17 @@ export function createPlaylistHeader(options) {
    * скролл дальше — промежуточные строки не успевали отрендериться
    * и терялись. Ждём, пока сбор перестанет расти (SETTLE_MS тишины),
    * с потолком SCROLL_WAIT_MS на шаг.
+   * @param {any} ctx контекст операции (маршрут/поколение)
    * @param {Set<string>} seen уже собранные ID (мутируется)
    * @param {(ids: string[]) => void} [onDiscovered] вызывается с новыми ID
    * @returns {Promise<boolean>} появились ли новые ID
    */
-  async function waitSettled(seen, onDiscovered) {
+  async function waitSettled(ctx, seen, onDiscovered) {
     const deadline = Date.now() + SCROLL_WAIT_MS;
     let lastGrowth = Date.now();
     let grew = false;
     for (;;) {
+      if (!routeStillCurrent(ctx)) return grew;
       const fresh = collectTrackIds(doc).filter((id) => !seen.has(id));
       for (const id of fresh) seen.add(id);
       const now = Date.now();
@@ -459,7 +559,9 @@ export function createPlaylistHeader(options) {
           }
         }
       }
-      if ((grew && now - lastGrowth >= SETTLE_MS) || now >= deadline || !running) return grew;
+      if ((grew && now - lastGrowth >= SETTLE_MS) || now >= deadline || !isCurrent(ctx)) {
+        return grew;
+      }
       await sleep(POLL_MS);
     }
   }
@@ -471,10 +573,12 @@ export function createPlaylistHeader(options) {
    * догружаться: scrollHeight при этом растёт, и проверки по нему ненадёжны).
    * Каждый новый ID сразу сообщается в onDiscovered — вызывающий запускает
    * параллельное скачивание/добавление, не дожидаясь конца прокрутки.
+   * @param {any} ctx
    * @param {(ids: string[]) => void} [onDiscovered]
    * @returns {Promise<string[]>}
    */
-  async function harvestIds(onDiscovered) {
+  async function harvestIds(ctx, onDiscovered) {
+    if (!routeStillCurrent(ctx)) return [];
     const seen = new Set(collectTrackIds(doc));
     if (typeof onDiscovered === 'function' && seen.size) {
       try {
@@ -488,19 +592,24 @@ export function createPlaylistHeader(options) {
     const original = scroller.scrollTop || 0;
     let idle = 0;
     try {
-      for (let step = 0; step < MAX_SCROLL_STEPS && running; step++) {
+      for (let step = 0; step < MAX_SCROLL_STEPS && isCurrent(ctx); step++) {
+        if (!routeStillCurrent(ctx)) break;
         const max = (scroller.scrollHeight || 0) - (scroller.clientHeight || 0);
         if (max <= 0) break;
         const at = scroller.scrollTop || 0;
         scroller.scrollTop = Math.min(max, at + Math.max(200, (scroller.clientHeight || 0) * 0.5));
-        idle = (await waitSettled(seen, onDiscovered)) ? 0 : idle + 1;
-        if (idle >= 4) break;
+        idle = (await waitSettled(ctx, seen, onDiscovered)) ? 0 : idle + 1;
+        if (idle >= 4 || !isCurrent(ctx)) break;
       }
     } catch {
       /* что успели собрать из DOM — уже в seen */
     } finally {
+      // Позицию возвращаем только на исходной странице и только живому
+      // контейнеру: после SPA-перехода это уже чужой (или удалённый) скроллер.
       try {
-        scroller.scrollTop = original;
+        if (routeKey() === ctx.route && scroller.isConnected !== false) {
+          scroller.scrollTop = original;
+        }
       } catch {
         /* контейнер уже удалён */
       }
@@ -514,35 +623,47 @@ export function createPlaylistHeader(options) {
       onStatus('Сначала включите антицензуру в панели Yunex', true);
       return;
     }
-    busy = true;
+    let controller = null;
+    try {
+      controller = new AbortController();
+    } catch {
+      /* старый движок без AbortController */
+    }
     const seq = ++opSeq;
+    const ctx = {
+      seq,
+      route: routeKey(),
+      cancelled: false,
+      reported: false,
+      reason: '',
+      controller,
+      added: 0,
+      dup: 0,
+      fail: 0,
+      startedUploads: 0,
+    };
+    active = ctx;
+    busy = true;
+    startRouteWatch(ctx);
     setBusy('Собираем треки плейлиста…');
-    let added = 0;
-    let dup = 0;
-    let fail = 0;
     const canPrefetch = typeof playlist.downloadBlob === 'function';
     /** @type {Set<Promise<void>>} идущие задачи добавления (скачивание + загрузка) */
     const inflight = new Set();
-    let dlActive = 0;
-    /** @type {Array<(value: any) => void>} */
-    const dlWaiters = [];
 
-    // Ограничитель параллельных скачиваний: в полёте не более
-    // DOWNLOAD_CONCURRENCY файлов (память: по одному Blob на активное).
-    const withDlSlot = async (fn) => {
-      if (dlActive >= DOWNLOAD_CONCURRENCY) {
-        await new Promise((resolve) => dlWaiters.push(resolve));
-      }
-      dlActive++;
-      try {
-        return await fn();
-      } finally {
-        dlActive--;
-        dlWaiters.shift()?.(undefined);
-      }
-    };
+    // Слот держится от начала скачивания до завершения playlist.addTrack():
+    // так в памяти и в очереди одновременно не больше DOWNLOAD_CONCURRENCY
+    // файлов, даже если первая серверная загрузка зависла.
+    const acquireSlot = () =>
+      new Promise((resolve) => {
+        if (!isCurrent(ctx)) return resolve(false);
+        if (dlActive < DOWNLOAD_CONCURRENCY) {
+          dlActive++;
+          return resolve(true);
+        }
+        dlWaiters.push({ ctx, resolve });
+      });
 
-    /** Скачивает восстановленную версию; null при любой ошибке (повторит addTrack). */
+    /** Скачивает восстановленную версию; null при ошибке/отмене (повторит addTrack). */
     const downloadTask = async (id) => {
       try {
         const record = catalog.record?.(id) || null;
@@ -554,20 +675,24 @@ export function createPlaylistHeader(options) {
             /* адрес недоступен — без Blob справится сам addTrack */
           }
         }
-        if (!url) return null;
-        const blob = await playlist.downloadBlob(url);
+        if (!url || !isCurrent(ctx)) return null;
+        const blob = await playlist.downloadBlob(
+          url,
+          controller ? { signal: controller.signal } : undefined,
+        );
+        if (!isCurrent(ctx)) return null;
         return blob && blob.size > 0 ? blob : null;
       } catch (e) {
-        log('header prefetch failed', id, e?.message || e);
+        if (isCurrent(ctx)) log('header prefetch failed', id, e?.message || e);
         return null;
       }
     };
 
     const tally = (result, id) => {
-      if (result?.ok && result.duplicate) dup++;
-      else if (result?.ok) added++;
+      if (result?.ok && result.duplicate) ctx.dup++;
+      else if (result?.ok) ctx.added++;
       else {
-        fail++;
+        ctx.fail++;
         log('header add failed', id, result?.error || '');
       }
     };
@@ -578,16 +703,41 @@ export function createPlaylistHeader(options) {
     const scheduleAdd = (id) => {
       const task = (async () => {
         let blob = null;
-        if (canPrefetch && !playlist.has?.(id) && seq === opSeq) {
-          blob = await withDlSlot(() => downloadTask(id));
-        }
-        if (delayMs) await sleep(delayMs);
-        if (seq !== opSeq) return; // разгромлено stop() — добавление отменяем
+        let held = false;
         try {
-          tally(await playlist.addTrack(blob ? { id, blob } : { id }), id);
+          if (!isCurrent(ctx)) return;
+          const gotSlot = await acquireSlot();
+          if (!gotSlot) return;
+          held = true;
+          if (!isCurrent(ctx)) return;
+          let already = false;
+          try {
+            already = playlist.has?.(id) === true;
+          } catch {
+            /* ошибка проверки не должна срывать добавление */
+          }
+          if (canPrefetch && !already) {
+            blob = await downloadTask(id);
+            if (!isCurrent(ctx)) return;
+          }
+          if (delayMs) await sleep(delayMs);
+          if (!isCurrent(ctx)) return;
+          ctx.startedUploads++;
+          try {
+            const result = await playlist.addTrack(
+              blob ? { id, blob } : { id },
+              controller ? { signal: controller.signal } : undefined,
+            );
+            if (isCurrent(ctx)) tally(result, id);
+          } catch (e) {
+            if (isCurrent(ctx)) ctx.fail++;
+            log('header add failed', id, e?.message || e);
+          }
         } catch (e) {
-          fail++;
-          log('header add failed', id, e?.message || e);
+          if (isCurrent(ctx)) ctx.fail++;
+          log('header task failed', id, e?.message || e);
+        } finally {
+          if (held) releaseSlot();
         }
       })();
       inflight.add(task);
@@ -599,6 +749,7 @@ export function createPlaylistHeader(options) {
     const wantedOrder = [];
     const noteDiscovered = (ids) => {
       for (const id of ids) {
+        if (!routeStillCurrent(ctx)) return;
         if (seenRestored.has(id) || !catalog.has(id)) continue;
         seenRestored.add(id);
         wantedOrder.push(id);
@@ -608,27 +759,36 @@ export function createPlaylistHeader(options) {
 
     try {
       onStatus('Собираем треки плейлиста…');
-      const ids = await harvestIds(noteDiscovered);
+      const ids = await harvestIds(ctx, noteDiscovered);
+      if (!isCurrent(ctx)) return;
       // Страховка: если harvest что-то вернул без callback — доберём здесь.
       if (!wantedOrder.length && ids.length) noteDiscovered(ids);
+      if (!isCurrent(ctx)) return;
       if (!wantedOrder.length) {
         onStatus('В этом плейлисте нет восстановленных версий', true);
         return;
       }
       const total = wantedOrder.length;
-      setBusy(`Обработано ${added + dup + fail} из ${total}…`);
+      setBusy(`Обработано ${ctx.added + ctx.dup + ctx.fail} из ${total}…`);
       onStatus(`Добавляем восстановленные версии (${total})…`);
-      while (inflight.size && seq === opSeq) {
+      while (inflight.size && isCurrent(ctx)) {
         await Promise.allSettled([...inflight]);
-        setBusy(`Обработано ${added + dup + fail} из ${total}…`);
+        if (!isCurrent(ctx)) return;
+        setBusy(`Обработано ${ctx.added + ctx.dup + ctx.fail} из ${total}…`);
       }
-      const parts = [`добавлено ${added} в Yunex Uncensored`];
-      if (dup) parts.push(`уже было ${dup}`);
-      if (fail) parts.push(`не удалось ${fail}`);
-      onStatus('Готово: ' + parts.join(', '), fail > 0);
+      if (!isCurrent(ctx)) return;
+      if (!routeStillCurrent(ctx)) return;
+      const parts = [`добавлено ${ctx.added} в Yunex Uncensored`];
+      if (ctx.dup) parts.push(`уже было ${ctx.dup}`);
+      if (ctx.fail) parts.push(`не удалось ${ctx.fail}`);
+      onStatus('Готово: ' + parts.join(', '), ctx.fail > 0);
     } finally {
-      busy = false;
-      setBusy(null);
+      if (active === ctx) {
+        stopRouteWatch();
+        active = null;
+        busy = false;
+        setBusy(null);
+      }
     }
   }
 
@@ -654,7 +814,11 @@ export function createPlaylistHeader(options) {
 
   function stop() {
     running = false;
+    if (active) cancelActive('stopped');
     opSeq++; // летящие задачи добавления не должны загружать файлы после unmount
+    stopRouteWatch();
+    busy = false;
+    setBusy(null);
     try {
       observer?.disconnect();
     } catch {
