@@ -1,21 +1,57 @@
-# Yunex
+<div align="center">
 
-Компаньон для официального клиента **Яндекс Музыки** на Windows. Запускается отдельным
-приложением с иконкой в трее, открывает клиент с отладочным портом и встраивает в его
-интерфейс:
+<img src="docs/assets/logo.png" alt="Логотип Yunex" width="88">
 
-- обход цензуры Яндекс Музыки;
-- восстановление удалённых треков ЯМ в штатном плеере;
-- автоматическая подмена цензурированных версий при обычном воспроизведении;
-- метки `⚡` у цензурированных записей в списках клиента и сбор
-  восстановленных версий в плейлист «Yunex Uncensored» одним кликом.
+# ⚡️ Yunex
 
-Клиент Яндекс Музыки не патчится: внедрение идёт через CDP (`--remote-debugging-port`),
-`app.asar` остаётся нетронутым.
+**Антицензура и восстановление удалённых треков для Яндекс Музыки на Windows**  
+*Работает через CDP как лёгкий компаньон в трее — без модификации `app.asar` и слёта после обновлений*
 
-[Скачать для Windows](https://github.com/mlotov/yunex/releases/latest) ·
-[Посмотреть демо](https://yunex-app.github.io/) ·
-[Новости в Telegram](https://t.me/yunex_app)
+[![Release](https://img.shields.io/github/v/release/mlotov/yunex?style=flat-square&label=Release&color=f5c518)](https://github.com/mlotov/yunex/releases/latest)
+[![CI](https://github.com/mlotov/yunex/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mlotov/yunex/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Windows%2010%2F11-x64-0078D6?style=flat-square&logo=windows11&logoColor=white)](#установка)
+[![Telegram](https://img.shields.io/badge/Telegram-@yunex__app-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/yunex_app)
+[![License](https://img.shields.io/github/license/mlotov/yunex?style=flat-square&color=blue)](LICENSE)
+
+[Скачать последнюю версию](https://github.com/mlotov/yunex/releases/latest) · [Сайт проекта](https://yunex-app.github.io/) · [Telegram](https://t.me/yunex_app) · [Сообщить об ошибке](https://github.com/mlotov/yunex/issues/new/choose)
+
+<br>
+
+<!-- Главный скриншот: окно Яндекс Музыки с открытой панелью Yunex, метками ⚡ и переключателем версии в плеере -->
+<img src="docs/assets/preview-main.png" alt="Интерфейс Yunex внутри Яндекс Музыки" width="850">
+
+</div>
+
+---
+
+### Почему Yunex, а не классический патч?
+
+| Критерий | Yunex | Патчи (`app.asar`) |
+| :--- | :--- | :--- |
+| **Обновления Яндекс Музыки** | Не слетает — клиент остаётся нетронутым | Слетает после каждого автообновления |
+| **Целостность файлов** | `app.asar` и подписи не меняются | Модификация файлов установки |
+| **Переключение версий** | На лету кнопкой в плеере («Оригинал» / «Восстановленная») | Требует перезапуска или отключения мода |
+| **Сбор треков для телефона** | В один клик по метке ⚡ в плейлист `Yunex Uncensored` | Вручную или через отдельные скрипты |
+| **Прозрачность сборок** | Автосборка в GitHub Actions + SHA256 | Часто ручные бинарники |
+
+---
+
+### Как это выглядит в работе
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/preview-panel.png" alt="Поиск по базе и панель управления"><br>
+      <sub><b>Панель поиска:</b> запуск удалённых треков прямо в штатном плеере</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/preview-marks.png" alt="Метки цензуры и переключатель"><br>
+      <sub><b>Метки ⚡ и плеер:</b> сбор в плейлист в один клик и смена версии на лету</sub>
+    </td>
+  </tr>
+</table>
+
+---
 
 ## Установка
 
