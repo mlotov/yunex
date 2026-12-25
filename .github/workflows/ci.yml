@@ -25,6 +25,9 @@ jobs:
       - name: Сборка внедряемого бандла
         run: npm run build:inject
 
+      - name: Сборка расширений
+        run: npm run extension:build
+
       - name: Синтаксис и бандл
         run: npm run check
 

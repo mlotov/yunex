@@ -26,6 +26,7 @@ jobs:
         run: node tools/check-version.js ${{ github.ref_name }}
 
       - run: npm run build:inject
+      - run: npm run extension:build
       - run: npm test
 
       - uses: dtolnay/rust-toolchain@stable
@@ -54,7 +55,9 @@ jobs:
           $zip = "dist/Yunex-${{ github.ref_name }}-win64.zip"
           Compress-Archive -Path $exe -DestinationPath $zip
           $lines = @()
-          foreach ($file in @((Resolve-Path $zip).Path, $setup.FullName)) {
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $ext = @((Resolve-Path "dist/yunex-chromium-$version.zip").Path, (Resolve-Path "dist/yunex-firefox-$version.zip").Path)
+          foreach ($file in @((Resolve-Path $zip).Path, $setup.FullName) + $ext) {
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             $lines += "$hash  $(Split-Path $file -Leaf)"
           }
@@ -79,6 +82,7 @@ jobs:
         with:
           files: |
             dist/Yunex-*-win64.zip
+            dist/yunex-*.zip
             dist/SHA256SUMS.txt
             src-tauri/target/release/bundle/nsis/*-setup.exe
           body_path: dist/release-notes.md

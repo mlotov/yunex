@@ -92,7 +92,9 @@ npm run extension:build:firefox    :: только dist/firefox
 
 Готовые распакованные расширения лежат в `dist/chromium/` и `dist/firefox/`,
 архивы для загрузки — в `dist/yunex-chromium-<версия>.zip` и
-`dist/yunex-firefox-<версия>.zip`.
+`dist/yunex-firefox-<версия>.zip`. В релизе **v0.3.3** архивов расширений нет: их
+сборка добавлена в релизный workflow позже и будет прикладываться к следующим
+релизам (вместе с `SHA256SUMS.txt`).
 
 **Chromium (Chrome / Edge / Brave):**
 

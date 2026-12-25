@@ -355,7 +355,8 @@ npm run app:bundle
 показывает предупреждение.
 
 CI (`.github/workflows/ci.yml`) на windows-latest выполняет `npm ci`,
-`build:inject`, `check`, `test`, `lint`, `prettier --check`, `typecheck`,
-собирает `cargo build --release` и складывает `yunex.exe` в artifact.
-Релиз по тегу `v*` публикует портативный архив и `SHA256SUMS.txt`
-(`.github/workflows/release.yml`).
+`build:inject`, `extension:build`, `check`, `test`, `lint`, `prettier --check`,
+`typecheck`, собирает `cargo build --release` и складывает `yunex.exe` в artifact.
+Релиз по тегу `v*` собирает Tauri и расширения и публикует портативный архив,
+ZIP-архивы расширений (`yunex-chromium-<версия>.zip`, `yunex-firefox-<версия>.zip`),
+NSIS-установщик и `SHA256SUMS.txt` (`.github/workflows/release.yml`).
