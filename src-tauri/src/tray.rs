@@ -17,7 +17,6 @@ pub struct TrayItems {
     pub badges: CheckMenuItem<Wry>,
     pub start_with_app: CheckMenuItem<Wry>,
     pub auto_start: CheckMenuItem<Wry>,
-    pub check_updates: CheckMenuItem<Wry>,
     pub notifications: CheckMenuItem<Wry>,
     /// Обычная иконка и иконка с жёлтой точкой «клиент подключён».
     pub icon_idle: Image<'static>,
@@ -60,14 +59,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let check_updates = CheckMenuItem::with_id(
-        app,
-        "check_updates",
-        "Проверять обновления автоматически",
-        true,
-        false,
-        None::<&str>,
-    )?;
     let notifications = CheckMenuItem::with_id(
         app,
         "notifications",
@@ -96,7 +87,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &badges,
             &start_with_app,
             &auto_start,
-            &check_updates,
             &notifications,
             &check_now,
             &sep2,
@@ -130,7 +120,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         let _ = badges.set_checked(status.badges);
         let _ = start_with_app.set_checked(settings.start_client_with_app);
         let _ = auto_start.set_checked(settings.auto_start);
-        let _ = check_updates.set_checked(settings.check_updates);
         let _ = notifications.set_checked(settings.notifications);
     }
 
@@ -157,7 +146,6 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         badges,
         start_with_app,
         auto_start,
-        check_updates,
         notifications,
         icon_idle,
         icon_active,
@@ -214,16 +202,6 @@ fn on_menu(app: &AppHandle, id: &str) {
                 app,
                 Command::SetAppSetting {
                     key: "autoStart".to_string(),
-                    value: next,
-                },
-            );
-        }
-        "check_updates" => {
-            let next = toggle_app(app, "checkUpdates", |s| s.check_updates, |i| &i.check_updates);
-            send(
-                app,
-                Command::SetAppSetting {
-                    key: "checkUpdates".to_string(),
                     value: next,
                 },
             );

@@ -244,22 +244,8 @@ impl Manager {
         // Повторный запуск процесса — только по явной команде: иначе любая
         // неудача ожидания страницы перезапускала бы клиент каждые 5 секунд.
         self.auto_started = true;
-        if lock(&self.settings).get("checkUpdates").unwrap_or(false) {
-            // Автоматическая проверка — не чаще раза в сутки: метка времени
-            // переживает перезапуски в settings.json, иначе каждый старт
-            // Yunex дёргал GitHub API (у него лимит на IP).
-            let now = client::now_ms();
-            let last = lock(&self.settings).last_update_check_ms();
-            if last == 0
-                || now.saturating_sub(last) >= crate::settings::UPDATE_CHECK_INTERVAL_MS
-            {
-                lock(&self.settings).set_last_update_check_ms(now);
-                self.check_updates(false);
-            } else {
-                crate::ylog!("update check skipped (checked {} ms ago)", now - last);
-            }
-        }
         loop {
+            self.maybe_check_updates();
             // Без подключения просыпаемся чаще: так новый клиент, который
             // пользователь открыл вручную, замечается примерно за секунду,
             // а не за пять.
@@ -678,9 +664,6 @@ impl Manager {
                 crate::settings::apply_autostart(value, &exe);
             }
         }
-        if key == "checkUpdates" && value {
-            self.check_updates(true);
-        }
         // Статус не содержит этих настроек, поэтому changed-key в
         // notify_status может не сработать — галочки трея обновляем явно.
         sync_tray_checks(&self.app, &self.build_status());
@@ -689,6 +672,18 @@ impl Manager {
 
     fn check_updates(&mut self, manual: bool) {
         crate::updates::check(self.app.clone(), manual);
+    }
+
+    /// Автопроверка обновлений всегда включена, но ходит на GitHub не чаще
+    /// раза в сутки: метка времени переживает перезапуски в settings.json.
+    fn maybe_check_updates(&mut self) {
+        let now = client::now_ms();
+        let last = lock(&self.settings).last_update_check_ms();
+        if !crate::settings::update_check_due(last, now) {
+            return;
+        }
+        lock(&self.settings).set_last_update_check_ms(now);
+        self.check_updates(false);
     }
 
     /* ── watchdog ────────────────────────────────────────── */
@@ -940,7 +935,6 @@ fn sync_tray_checks(app: &AppHandle, status: &Status) {
             let settings = lock(&state.settings).all();
             let _ = items.start_with_app.set_checked(settings.start_client_with_app);
             let _ = items.auto_start.set_checked(settings.auto_start);
-            let _ = items.check_updates.set_checked(settings.check_updates);
             let _ = items.notifications.set_checked(settings.notifications);
         }
         if let Some(tray) = app.tray_by_id("main") {

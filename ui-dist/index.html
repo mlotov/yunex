@@ -500,13 +500,6 @@
         </div>
         <div class="set-row">
           <div class="set-text">
-            <strong>Проверять обновления</strong>
-            <span class="set-hint">Раз в сутки, через GitHub</span>
-          </div>
-          <button class="sw" id="opt-check-updates" role="switch" aria-checked="false"></button>
-        </div>
-        <div class="set-row">
-          <div class="set-text">
             <strong>Системные уведомления</strong>
             <span class="set-hint">После подключения клиента и о новой версии</span>
           </div>
@@ -592,7 +585,6 @@
         $('s-version').textContent = payload.version || '—';
         setSwitch('opt-start-client', settings.startClientWithApp);
         setSwitch('opt-auto-start', settings.autoStart);
-        setSwitch('opt-check-updates', settings.checkUpdates);
         setSwitch('opt-notifications', settings.notifications);
         if (!capturingHotkey) {
           $('opt-hotkey').textContent = settings.hotkey || 'Ctrl+Shift+Y';
@@ -680,9 +672,6 @@
         toggle('opt-start-client', 'startClientWithApp'),
       );
       $('opt-auto-start').addEventListener('click', () => toggle('opt-auto-start', 'autoStart'));
-      $('opt-check-updates').addEventListener('click', () =>
-        toggle('opt-check-updates', 'checkUpdates'),
-      );
       $('opt-notifications').addEventListener('click', () =>
         toggle('opt-notifications', 'notifications'),
       );

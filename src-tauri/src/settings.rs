@@ -17,6 +17,12 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Y";
 /// Как часто автоматическая проверка обновлений ходит на GitHub (сутки, мс).
 pub const UPDATE_CHECK_INTERVAL_MS: u64 = 86_400_000;
 
+/// Пора ли автоматически проверить обновления: автопроверка всегда включена,
+/// но ходит на GitHub не чаще раза в сутки.
+pub fn update_check_due(last_ms: u64, now_ms: u64) -> bool {
+    last_ms == 0 || now_ms < last_ms || now_ms - last_ms >= UPDATE_CHECK_INTERVAL_MS
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -26,8 +32,6 @@ pub struct AppSettings {
     pub notifications: bool,
     /// Автозапуск Yunex при входе в Windows.
     pub auto_start: bool,
-    /// Проверять новые релизы на GitHub (не чаще раза в сутки).
-    pub check_updates: bool,
     /// Строка-акселератор горячей клавиши панели, например `Ctrl+Shift+Y`.
     pub hotkey: String,
     /// Когда в последний раз проверялись обновления автоматически (мс, Unix).
@@ -44,8 +48,6 @@ impl Default for AppSettings {
             start_client_with_app: true,
             notifications: true,
             auto_start: false,
-            // Приватность: по умолчанию не обращаемся к GitHub за релизами.
-            check_updates: false,
             hotkey: DEFAULT_HOTKEY.to_string(),
             last_update_check_ms: 0,
             pending_page_settings: BTreeMap::new(),
@@ -85,7 +87,6 @@ impl SettingsStore {
             "startClientWithApp" => Some(self.values.start_client_with_app),
             "notifications" => Some(self.values.notifications),
             "autoStart" => Some(self.values.auto_start),
-            "checkUpdates" => Some(self.values.check_updates),
             _ => None,
         }
     }
@@ -95,7 +96,6 @@ impl SettingsStore {
             "startClientWithApp" => self.values.start_client_with_app = value,
             "notifications" => self.values.notifications = value,
             "autoStart" => self.values.auto_start = value,
-            "checkUpdates" => self.values.check_updates = value,
             _ => return,
         }
         self.save();
@@ -224,16 +224,23 @@ mod tests {
     }
 
     #[test]
-    fn update_check_defaults_off_and_explicit_true_is_preserved() {
-        assert!(!AppSettings::default().check_updates);
-        let file = temp_settings_path("updates-default");
+    fn legacy_check_updates_setting_is_ignored() {
+        let file = temp_settings_path("updates-legacy");
+        fs::write(&file, r#"{"checkUpdates":false,"notifications":false}"#)
+            .expect("write saved settings");
         let store = SettingsStore::load(file.clone());
-        assert_eq!(store.get("checkUpdates"), Some(false));
-
-        fs::write(&file, r#"{"checkUpdates":true}"#).expect("write saved settings");
-        let saved = SettingsStore::load(file.clone());
-        assert_eq!(saved.get("checkUpdates"), Some(true));
+        assert_eq!(store.get("checkUpdates"), None);
+        assert_eq!(store.get("notifications"), Some(false));
         let _ = fs::remove_dir_all(file.parent().expect("dir"));
+    }
+
+    #[test]
+    fn update_check_is_due_at_start_and_once_per_day() {
+        use super::{update_check_due, UPDATE_CHECK_INTERVAL_MS};
+        assert!(update_check_due(0, 5_000));
+        assert!(!update_check_due(1_000, 1_000 + UPDATE_CHECK_INTERVAL_MS - 1));
+        assert!(update_check_due(1_000, 1_000 + UPDATE_CHECK_INTERVAL_MS));
+        assert!(update_check_due(10_000, 5_000));
     }
 
     #[test]
