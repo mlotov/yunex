@@ -15,6 +15,9 @@
   "type": "commonjs",
   "scripts": {
     "build:inject": "node tools/build-inject.js",
+    "extension:build": "node tools/build-extension.js",
+    "extension:build:chromium": "node tools/build-extension.js chromium",
+    "extension:build:firefox": "node tools/build-extension.js firefox",
     "check": "node tools/check.js",
     "check:version": "node tools/check-version.js",
     "smoke": "node tools/smoke.js",

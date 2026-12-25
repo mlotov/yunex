@@ -4,12 +4,14 @@
 
 # ⚡️ Yunex
 
-**Антицензура и восстановление удалённых треков для Яндекс Музыки на Windows**  
-*Работает через CDP как лёгкий компаньон в трее — без модификации `app.asar` и слёта после обновлений*
+**Антицензура и восстановление удалённых треков для Яндекс Музыки — на Windows и в браузере**  
+*Десктоп работает через CDP как лёгкий компаньон в трее, а расширение встраивает ту же панель прямо в `music.yandex.ru` — без модификации `app.asar` и слёта после обновлений*
 
 [![Release](https://img.shields.io/github/v/release/mlotov/yunex?style=flat-square&label=Release&color=f5c518)](https://github.com/mlotov/yunex/releases/latest)
 [![CI](https://github.com/mlotov/yunex/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mlotov/yunex/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Windows%2010%2F11-x64-0078D6?style=flat-square&logo=windows11&logoColor=white)](#установка)
+[![Chromium](https://img.shields.io/badge/Chrome%20111%2B-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](#расширение-для-браузера)
+[![Firefox](https://img.shields.io/badge/Firefox%20128%2B-FF7139?style=flat-square&logo=firefoxbrowser&logoColor=white)](#расширение-для-браузера)
 [![Telegram](https://img.shields.io/badge/Telegram-@yunex__app-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/yunex_app)
 [![License](https://img.shields.io/github/license/mlotov/yunex?style=flat-square&color=blue)](LICENSE)
 
@@ -55,6 +57,8 @@
 
 ## Установка
 
+### Десктоп (Windows)
+
 1. Откройте [последний релиз](https://github.com/mlotov/yunex/releases/latest).
 2. Скачайте `Yunex_<версия>_x64-setup.exe` для установки или
    `Yunex-v<версия>-win64.zip` для портативного запуска.
@@ -67,6 +71,68 @@
 сверьте SHA-256 с `SHA256SUMS.txt`, приложенным к релизу.
 
 О возможностях и принципе работы — в [интерактивном демо на сайте](https://yunex-app.github.io/).
+
+### Расширение для браузера
+
+Расширение работает напрямую на `https://music.yandex.ru` и не требует десктопного
+приложения. Это та же логика Yunex: общий каталог, антицензура, метки `⚡`,
+переключение версий и плейлист «Yunex Uncensored», — но в браузере.
+
+Поддерживаются Chromium-браузеры (Chrome, Edge, Brave) **111+** и Firefox **128+**
+(в Firefox нужен `world: "MAIN"` у content script).
+
+Сборка (нужны Node.js и npm):
+
+```cmd
+npm install
+npm run extension:build            :: сразу оба браузера
+npm run extension:build:chromium   :: только dist/chromium
+npm run extension:build:firefox    :: только dist/firefox
+```
+
+Готовые распакованные расширения лежат в `dist/chromium/` и `dist/firefox/`,
+архивы для загрузки — в `dist/yunex-chromium-<версия>.zip` и
+`dist/yunex-firefox-<версия>.zip`.
+
+**Chromium (Chrome / Edge / Brave):**
+
+1. Откройте `chrome://extensions` и включите «Режим разработчика».
+2. Нажмите «Загрузить распакованное расширение» и выберите папку `dist/chromium`
+   (или распакуйте ZIP-архив и выберите его папку).
+3. Обновите или откройте `https://music.yandex.ru` — панель Yunex появится слева
+   внизу, а на странице поиска откроется автоматически. Кнопка расширения на
+   панели браузера показывает статус, переключатели, обновление каталога и ссылку
+   на GitHub.
+
+**Firefox 128+:**
+
+1. Откройте `about:debugging#/runtime/this-firefox`.
+2. Нажмите «Загрузить временное дополнение…» и выберите `dist/firefox/manifest.json`
+   (или распакуйте ZIP-архив).
+3. Откройте `https://music.yandex.ru` — панель и popup работают так же, как в
+   Chromium.
+
+Временное дополнение Firefox исчезает после перезапуска браузера. Для постоянной
+установки сборку нужно подписать в Mozilla Add-ons (AMO) — в проекте это пока не
+настроено.
+
+Что важно знать:
+
+- Для создания и пополнения плейлиста «Yunex Uncensored» нужен вход в аккаунт
+  Яндекс Музыки. Без него кнопка `⚡` показывает понятную ошибку, а вход
+  выполняется в обычной вкладке Яндекс Музыки; OAuth-токен не покидает страницу
+  и не попадает в хранилище расширения, background или popup.
+- Зеркала для аудио выключены по умолчанию, как и в десктопе.
+- Настройки и закреплённые треки расширения хранятся в `browser.storage.local`
+  браузера, а не в `localStorage` страницы.
+- Разрешения расширения: `storage`, `declarativeNetRequest` и доступ к
+  `music.yandex.ru`, `raw.githubusercontent.com` и хостам зеркал
+  (`gh-proxy.com`, `gh-proxy.org`, `ghfast.top`, `testingcf.jsdelivr.net`).
+  Правило `declarativeNetRequest` снимает заголовки CSP с главного документа
+  `music.yandex.ru`, иначе страница не может запрашивать каталог и аудио с GitHub
+  и зеркал; подробнее — в [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+- Расширение не собирает телеметрию, не содержит рекламы, не требует аккаунта
+  Yunex и не загружает удалённый исполняемый код.
 
 ## Сборка из исходников
 
@@ -225,9 +291,15 @@ README (≈1.3 МБ) — раз в сутки. Упавший источник �
 - Yunex не собирает телеметрию, не содержит рекламы и не отправляет данные
   разработчику.
 - Закреплённые треки панели хранятся только в localStorage страницы клиента
-  и никуда не отправляются; очистка — в настройках панели.
+  и никуда не отправляются; очистка — в настройках панели. В расширении для этого
+  используется `browser.storage.local` браузера.
 - Списки восстановленных записей запрашиваются у GitHub (`raw.githubusercontent.com`)
   — как и при открытии этих файлов в браузере.
+- Расширение общается между вкладкой и фоновой частью через мост `postMessage`
+  с проверкой origin, источника и типа сообщений; наружу доступен только
+  фиксированный список операций. OAuth-токен Яндекс Музыки не передаётся в
+  background, popup или хранилище расширения: плейлист создаётся и пополняется
+  в контексте самой страницы.
 - Сторонние зеркала аудио выключены по умолчанию. При их включении IP и ID
   треков видит выбранный прокси.
 - Проверка обновлений выключена по умолчанию. При включении раз в сутки
@@ -243,7 +315,18 @@ README (≈1.3 МБ) — раз в сутки. Упавший источник �
 
 ## Ограничения
 
-- Работает только с десктопным клиентом, не с браузерной версией и не с UWP-версией.
+- Десктопная сборка работает только с десктопным клиентом Яндекс Музыки, не с
+  браузерной версией и не с UWP-версией. Браузерные расширения работают отдельно —
+  на `https://music.yandex.ru` (Chromium 111+ и Firefox 128+).
+- В Firefox расширение устанавливается как временное дополнение и сбрасывается
+  после перезапуска браузера: постоянная установка требует подписи Mozilla AMO.
+  В Chromium расширение загружается из папки через режим разработчика.
+- Для создания и пополнения плейлиста «Yunex Uncensored» в браузере нужен вход в
+  аккаунт Яндекс Музыки; без него доступны каталог, поиск, антицензура и метки.
+- Правило расширения снимает CSP с главного документа `music.yandex.ru` — без
+  этого страница не может запрашивать каталог и аудио с GitHub и зеркал. Это
+  ослабляет собственную CSP страницы, поэтому расширение стоит ставить только из
+  проверенной сборки.
 - Внешняя база — сторонние данные; доступность источников и конкретных треков
   не гарантируется.
 - Автообновление клиента может перезаписать установку; после обновления достаточно
@@ -286,8 +369,15 @@ inject/
   ui/                   панель: index.js, drag.js, dom.js, styles.css
   vendor/core.js        парсеры, allowlist и слияние каталога
   dist/bundle.js        собранный бандл (генерируется, в git не входит)
+extension/
+  shared/               мост и протокол, адаптер browser API, хранилище, зеркала
+  main/index.js         MAIN-мир: каталог, плеер, метки, плейлист, версии
+  isolated/index.js     ISOLATED-мир: панель, настройки, storage, связь с popup
+  background/index.js   service worker (Chromium) / event page (Firefox)
+  popup/                popup.html, popup.css, popup.js
 tools/
   build-inject.js       сборка бандла esbuild
+  build-extension.js    сборка dist/chromium, dist/firefox и ZIP-архивов
   tauri.js              сборка Tauri (PATH тулчейна + cargo)
   check.js              проверка синтаксиса всех файлов + бандла
   check-version.js      сверка версий в манифестах (и с тегом)
@@ -297,7 +387,8 @@ tools/
   eval.js               выполнить выражение в запущенном клиенте
   runfile.js            выполнить JS-файл в запущенном клиенте
   shot.js               скриншот окна клиента
-test/                   node --test: core, каталог, CDP, плейлист, бандл
+test/                   node --test: core, каталог, CDP, плейлист, бандл,
+                        протокол и мост расширения, зеркала, сборка расширения
 ```
 
 ## Разработка
@@ -313,6 +404,7 @@ npm run check
 npm test
 npm run lint
 npm run typecheck
+npm run extension:build
 ```
 
 ## Правовая информация

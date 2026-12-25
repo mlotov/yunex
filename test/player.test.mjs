@@ -21,8 +21,10 @@ test('per-track override важнее глобального состояния'
   assert.equal(await player.resolve('111'), null);
   assert.equal(player.trackOverride('111'), null);
 
+  assert.deepEqual(player.trackOverrides(), {});
   // Включённая для трека восстановленная версия работает и при выключенной глобальной.
   assert.equal(player.setTrackOverride('111', true), true);
+  assert.deepEqual(player.trackOverrides(), { 111: true });
   assert.equal(await player.resolve('111'), 'https://force.example/111');
 
   player.setCatalog(['111'], true);
@@ -30,11 +32,13 @@ test('per-track override важнее глобального состояния'
 
   // Явный «оригинал» блокирует подмену даже при включённой глобальной.
   assert.equal(player.setTrackOverride('111', false), false);
+  assert.deepEqual(player.trackOverrides(), { 111: false });
   assert.equal(await player.resolve('111'), null);
 
   // Снятие override возвращает глобальное поведение.
   assert.equal(player.setTrackOverride('111', null), null);
   assert.equal(player.trackOverride('111'), null);
+  assert.deepEqual(player.trackOverrides(), {});
   assert.equal(await player.resolve('111'), 'https://normal.example/111');
 });
 

@@ -10,6 +10,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "skipLibCheck": true
   },
-  "include": ["inject/**/*.js", "inject/**/*.d.ts"],
+  "include": ["inject/**/*.js", "inject/**/*.d.ts", "extension/**/*.js"],
   "exclude": ["inject/dist"]
 }

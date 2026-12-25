@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Yunex</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="head">
+        <img class="logo" src="icons/128.png" alt="" width="36" height="36" />
+        <div class="titles">
+          <h1>Yunex</h1>
+          <p class="sub">Антицензура для Яндекс Музыки</p>
+        </div>
+        <span class="version" id="version">v—</span>
+      </header>
+
+      <section class="status" id="status" data-state="loading" aria-live="polite">
+        <div class="status-row">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="statusText">Проверяем вкладку…</span>
+        </div>
+        <dl class="stats">
+          <div>
+            <dt>В каталоге</dt>
+            <dd id="statCatalog">—</dd>
+          </div>
+          <div>
+            <dt>В плейлисте</dt>
+            <dd id="statPlaylist">—</dd>
+          </div>
+        </dl>
+        <p class="track" id="statTrack"></p>
+      </section>
+
+      <section class="card" aria-label="Настройки">
+        <div class="row">
+          <span class="label">
+            Антицензура
+            <small>Подмена цензурированных треков</small>
+          </span>
+          <button
+            class="switch"
+            id="swEnabled"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Антицензура"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="row">
+          <span class="label">
+            Значки ⚡
+            <small>Отметки в поиске, плейлистах и альбомах</small>
+          </span>
+          <button
+            class="switch"
+            id="swBadges"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Значки цензуры"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="row">
+          <span class="label">
+            Зеркала GitHub
+            <small id="hintMirrors">Аудио напрямую с GitHub</small>
+          </span>
+          <button
+            class="switch"
+            id="swMirrors"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Зеркала GitHub"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+        <div class="row">
+          <span class="label">
+            Скачивание
+            <small id="hintDownloads">Кнопка «Скачать» в меню трека</small>
+          </span>
+          <button
+            class="switch"
+            id="swDownloads"
+            type="button"
+            role="switch"
+            aria-checked="false"
+            aria-label="Скачивание восстановленных треков"
+          >
+            <span class="knob"></span>
+          </button>
+        </div>
+      </section>
+
+      <section class="actions">
+        <button class="btn primary" id="refresh" type="button">Обновить каталог</button>
+        <a
+          class="btn"
+          id="github"
+          href="https://github.com/mlotov/yunex"
+          target="_blank"
+          rel="noopener noreferrer"
+          >GitHub</a
+        >
+      </section>
+
+      <p class="note" id="note" role="status" aria-live="polite"></p>
+
+      <footer class="foot">Без телеметрии, рекламы и аккаунтов Yunex</footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

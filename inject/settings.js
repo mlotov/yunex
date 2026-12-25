@@ -81,6 +81,28 @@ function cleanArtistList(v) {
   return out;
 }
 
+function normalizeSaved(saved) {
+  const out = {
+    values: /** @type {SettingsValues} */ ({ ...DEFAULTS }),
+    excludedTracks: /** @type {string[]} */ ([]),
+    excludedArtists: /** @type {string[]} */ ([]),
+  };
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+    for (const name of Object.keys(DEFAULTS)) {
+      const value = saved[name];
+      if (typeof value !== TYPES[name]) continue;
+      out.values[name] = value;
+    }
+    out.excludedTracks = cleanIdList(saved.excludedTracks);
+    out.excludedArtists = cleanArtistList(saved.excludedArtists);
+  }
+  return out;
+}
+
+function sameList(a, b) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
 /** Части строки артистов (несколько исполнителей через запятую). */
 function artistParts(artists) {
   const raw = String(artists ?? '');
@@ -113,15 +135,10 @@ export function createSettings(options = {}) {
   try {
     rawSaved = storage?.getItem(key) || null;
     const saved = JSON.parse(rawSaved || 'null');
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      for (const name of Object.keys(DEFAULTS)) {
-        const value = saved[name];
-        if (typeof value !== TYPES[name]) continue;
-        values[name] = value;
-      }
-      excludedTracks = cleanIdList(saved.excludedTracks);
-      excludedArtists = cleanArtistList(saved.excludedArtists);
-    }
+    const normalized = normalizeSaved(saved);
+    Object.assign(values, normalized.values);
+    excludedTracks = normalized.excludedTracks;
+    excludedArtists = normalized.excludedArtists;
   } catch {
     // Повреждённое значение не затираем молча следующим persist():
     // оригинальная строка уходит в соседний ключ-бэкап.
@@ -234,8 +251,45 @@ export function createSettings(options = {}) {
     return () => listeners.delete(fn);
   }
 
+  /**
+   * Принять снимок настроек извне (другая вкладка, popup, MAIN-мир).
+   * Не пишет в storage: владелец хранилища уже сохранил значение.
+   * @param {any} raw объект или JSON-строка
+   */
+  function replace(raw) {
+    let saved = raw;
+    if (typeof raw === 'string') {
+      try {
+        saved = JSON.parse(raw || 'null');
+      } catch {
+        return all();
+      }
+    }
+    const next = normalizeSaved(saved);
+    /** @type {Record<string, {oldValue: unknown, newValue: unknown}>} */
+    const changes = {};
+    for (const name of Object.keys(DEFAULTS)) {
+      if (values[name] === next.values[name]) continue;
+      changes[name] = { oldValue: values[name], newValue: next.values[name] };
+      values[name] = next.values[name];
+    }
+    if (!sameList(excludedTracks, next.excludedTracks)) {
+      const before = [...excludedTracks];
+      excludedTracks = next.excludedTracks;
+      changes.excludedTracks = { oldValue: before, newValue: [...excludedTracks] };
+    }
+    if (!sameList(excludedArtists, next.excludedArtists)) {
+      const before = [...excludedArtists];
+      excludedArtists = next.excludedArtists;
+      changes.excludedArtists = { oldValue: before, newValue: [...excludedArtists] };
+    }
+    if (Object.keys(changes).length) emit(changes);
+    return all();
+  }
+
   return {
     set,
+    replace,
     onChange,
     all,
     exclusions,

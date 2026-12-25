@@ -129,10 +129,28 @@ export function createLibrary(options = {}) {
     persist();
   }
 
+  /** Принять список закреплённых извне, не перезаписывая storage. */
+  function replace(raw) {
+    let saved = raw;
+    if (typeof raw === 'string') {
+      try {
+        saved = JSON.parse(raw || 'null');
+      } catch {
+        return;
+      }
+    }
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      state = { pinned: cleanRecordList(saved.pinned, MAX_PINNED) };
+    } else if (saved === null) {
+      state = { pinned: [] };
+    }
+  }
+
   return {
     pinned,
     isPinned,
     togglePinned,
     clearPinned,
+    replace,
   };
 }

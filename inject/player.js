@@ -347,6 +347,7 @@ export function createPlayer(options) {
   const api = {
     setCatalog: applyCatalog,
     trackOverride,
+    trackOverrides: () => Object.fromEntries(overrides),
     setTrackOverride,
     pauseNative,
     status: () => ({

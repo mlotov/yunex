@@ -29,7 +29,7 @@ export default [
     },
   },
   {
-    files: ['inject/**/*.js'],
+    files: ['inject/**/*.js', 'extension/**/*.js'],
     languageOptions: {
       sourceType: 'module',
       globals: { ...globals.browser },
