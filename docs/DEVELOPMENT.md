@@ -202,10 +202,13 @@ extension/
 
 ### Плейлист «Yunex Uncensored»
 
-Внутренний API клиента (`api.music.yandex.net`) требует для записи заголовок
-`Authorization: OAuth <токен>`: токен лежит в `localStorage` клиента в ключе
-`oauth` (`{value, expires}`). Без него создание отвечает `401`, а без
-параметра `visibility` — `400`. Поэтому:
+Текущий веб-клиент ходит в API `api.music.yandex.ru` с Passport-cookie страницы
+(`credentials: 'include'`) и не шлёт `Authorization: OAuth …`: `oauth`-токен в
+`localStorage` больше не хранится, а UID аккаунта клиент пишет в cookie `ymUid`
+как `{"value": <uid>}` (через `containerStorage`, то есть `document.cookie`). Без
+cookie входа запись отвечает `401`/`403`, а без параметра `visibility` — `400`.
+`localStorage`-ключи `ymUid` и `_ym_uid` читаются только как запасной вариант
+для старых версий. Поэтому:
 
 - создание: `POST users/{uid}/playlists/create?visibility=private&title=…&description=…`;
 - раздел «Коллекция» принудительно не открывается: плейлист создаётся через

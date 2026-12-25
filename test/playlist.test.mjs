@@ -60,6 +60,7 @@ function environment({ createStatus = 200, existing = [] } = {}) {
       calls.create += 1;
       calls.createUrl = text;
       calls.createAuth = init.headers?.authorization || '';
+      calls.createCredentials = init.credentials || '';
       if (createStatus !== 200) return reply({}, { status: createStatus });
       return reply({ result: { kind: 1000, title: 'Yunex Uncensored' } }, { status: 200 });
     }
@@ -70,6 +71,7 @@ function environment({ createStatus = 200, existing = [] } = {}) {
     if (text.includes('/loader/upload-url')) {
       calls.uploadUrl += 1;
       calls.uploadAuth = init.headers?.authorization || '';
+      calls.uploadCredentials = init.credentials || '';
       return reply({
         result: { 'post-target': 'https://upload.example/put', 'ugc-track-id': 777 },
       });
@@ -111,8 +113,15 @@ test('playlist: создаёт плейлист, загружает трек и 
   assert.equal(env.calls.put, 1);
   assert.equal(env.calls.cover, 1, 'обложка ставится при создании');
   assert.match(env.calls.createUrl, /visibility=private/, 'видимость задаётся явно');
-  assert.equal(env.calls.createAuth, 'OAuth test-token', 'запись требует токен клиента');
-  assert.equal(env.calls.uploadAuth, 'OAuth test-token', 'загрузка тоже авторизуется');
+  assert.match(
+    env.calls.createUrl,
+    /^https:\/\/api\.music\.yandex\.ru\/users\/12345\/playlists\/create/,
+    'API того же домена .ru, чтобы уходили Passport-cookie',
+  );
+  assert.equal(env.calls.createCredentials, 'include', 'cookie авторизации отправляются');
+  assert.equal(env.calls.uploadCredentials, 'include', 'загрузка тоже идёт с cookie');
+  assert.equal(env.calls.createAuth, '', 'устаревший OAuth-заголовок из localStorage не шлётся');
+  assert.equal(env.calls.uploadAuth, '', 'устаревший OAuth-заголовок не шлётся');
 
   const saved = JSON.parse(env.storage.getItem('ymu:uncensored:playlist:v1'));
   assert.equal(saved.uid, 12345);
@@ -182,6 +191,35 @@ test('playlist: без аккаунта возвращает понятную о
   assert.equal(result.ok, false);
   assert.match(result.error, /аккаунт/);
   assert.equal(env.calls.create, 0);
+});
+
+test('playlist: UID текущего клиента читается из cookie ymUid и важнее localStorage', async () => {
+  const env = environment();
+  env.storage.setItem('ymUid', JSON.stringify({ value: 111 }));
+  env.document.cookie = 'yandex_login=user; ymUid=%7B%22value%22:54321%7D; other_ymUid=999';
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.status().uid, 54321, 'cookie клиента важнее старого localStorage');
+  const result = await playlist.addTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.match(
+    env.calls.createUrl,
+    /^https:\/\/api\.music\.yandex\.ru\/users\/54321\/playlists\/create/,
+    'запросы идут в аккаунт из cookie',
+  );
+});
+
+test('playlist: cookie ymUid без localStorage, голое число и смена аккаунта', async () => {
+  const env = environment();
+  env.storage.removeItem('ymUid');
+  env.document.cookie = 'ymUid=777';
+  const playlist = createPlaylist(env);
+  assert.equal(playlist.status().uid, 777);
+
+  env.document.cookie = 'ymUid=%7B%22value%22%3A888%7D';
+  assert.equal(playlist.status().uid, 888, 'смена cookie подхватывается без перезагрузки');
+
+  env.document.cookie = 'ymUid=%7Bbad-json';
+  assert.equal(playlist.status().uid, 0, 'битая cookie не считается аккаунтом');
 });
 
 test('playlist: ошибка создания не оставляет битое состояние', async () => {

@@ -3,6 +3,19 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [SemVer](https://semver.org/lang/ru/).
 
+## [0.4.1] — 2026-12-26
+
+### Исправлено
+
+- Кнопка `⚡` снова добавляет треки в плейлист «Yunex Uncensored» при входе в
+  аккаунт Яндекс Музыки. Текущий веб-клиент хранит UID аккаунта в cookie
+  `ymUid`, а не в `localStorage`, поэтому расширение ошибочно показывало
+  «Нужно войти в аккаунт Яндекс Музыки». Запросы к API теперь идут на
+  `api.music.yandex.ru` с Passport-cookie страницы (`credentials: 'include'`)
+  вместо `api.music.yandex.net` с устаревшим OAuth-заголовком из
+  `localStorage`; старые ключи `ymUid`/`_ym_uid` в `localStorage` остались
+  запасным вариантом.
+
 ## [0.4.0] — 2026-12-26
 
 ### Добавлено

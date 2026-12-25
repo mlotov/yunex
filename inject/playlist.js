@@ -13,7 +13,7 @@
 import { audioUrl } from './vendor/core.js';
 import { normalizeArtistName } from './settings.js';
 
-const API = 'https://api.music.yandex.net';
+const API = 'https://api.music.yandex.ru';
 const STATE_KEY = 'ymu:uncensored:playlist:v1';
 const ADDED_KEY = 'ymu:uncensored:added:v1';
 const STATE_PREFIX = 'ymu:uncensored:playlist:v2:';
@@ -37,29 +37,6 @@ function readJson(storage, key) {
   }
 }
 
-/**
- * Значение из localStorage клиента: обёртки вида `{value: …}` и голые строки.
- * @param {Storage|null|undefined} storage
- * @param {string} key
- */
-function storedValue(storage, key) {
-  try {
-    const raw = storage?.getItem(key);
-    if (!raw) return '';
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        return parsed.value == null ? '' : String(parsed.value);
-      }
-      return parsed == null ? '' : String(parsed);
-    } catch {
-      return String(raw);
-    }
-  } catch {
-    return '';
-  }
-}
-
 function parseUid(value) {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value > 0 ? value : 0;
@@ -71,6 +48,49 @@ function parseUid(value) {
   return Number.isSafeInteger(number) && number > 0 ? number : 0;
 }
 
+/** Значение UID из строки клиента: обёртка `{value: …}`, JSON-строка или число. */
+function parseUidValue(raw) {
+  if (!raw) return 0;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = raw;
+  }
+  const value =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.value : parsed;
+  return parseUid(value);
+}
+
+/** Cookie клиента по имени (значение может быть percent-encoded JSON). */
+function cookieValue(doc, name) {
+  let cookie;
+  try {
+    cookie = doc?.cookie || '';
+  } catch {
+    return '';
+  }
+  for (const part of String(cookie).split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return '';
+}
+
+/**
+ * Текущий клиент хранит UID аккаунта в cookie `ymUid` (`containerStorage`
+ * пишет туда `{value: uid}`), а не в localStorage.
+ */
+function uidFromCookie(doc) {
+  return parseUidValue(cookieValue(doc, 'ymUid'));
+}
+
 function uidFromStorage(storage) {
   for (const key of ['ymUid', '_ym_uid']) {
     let raw;
@@ -79,16 +99,7 @@ function uidFromStorage(storage) {
     } catch {
       continue;
     }
-    if (!raw) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      parsed = raw;
-    }
-    const value =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.value : parsed;
-    const uid = parseUid(value);
+    const uid = parseUidValue(raw);
     if (uid) return uid;
   }
   return 0;
@@ -285,32 +296,15 @@ export function createPlaylist(options) {
   }
 
   function currentUid() {
-    return uidFromStorage(storage);
-  }
-
-  /**
-   * OAuth-токен клиента. Без заголовка Authorization запись в API отвечает
-   * 401, хотя чтение по cookie проходит. Токен клиент хранит в localStorage
-   * в ключе `oauth` (объект `{value, expires}`).
-   */
-  function oauthToken() {
-    for (const key of ['oauth', '_ym_oauth', 'ymToken']) {
-      const value = storedValue(storage, key);
-      if (value) return value;
-    }
-    return '';
+    return uidFromCookie(doc) || uidFromStorage(storage);
   }
 
   async function api(path, init) {
-    const headers = Object.assign({}, init?.headers || {});
-    const token = oauthToken();
-    if (token) headers.authorization = `OAuth ${token}`;
     const res = await fetchImpl(API + path, {
       credentials: 'include',
       cache: 'no-store',
       referrerPolicy: 'no-referrer',
       ...init,
-      headers,
     });
     const text = await res.text();
     let data = null;
