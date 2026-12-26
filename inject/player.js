@@ -145,8 +145,10 @@ export function createPlayer(options) {
         }
         if (url) {
           const info = playableInfo(key, url, request.quality);
+          // Контракт ресурса: v2 кладёт downloadInfo в fileInfo, legacy
+          // разворачивает downloadInfo из ответа get-file-info.
           if (v2) return { fileInfo: info, responseTime: 0, url: '' };
-          return { ...info, responseTime: 0, url: '' };
+          return { downloadInfo: info, responseTime: 0, url: '' };
         }
       }
       return Reflect.apply(native, this, args);
@@ -164,7 +166,15 @@ export function createPlayer(options) {
     if (originalBatch) {
       const batch = async function (...args) {
         const request = args[0] || {};
-        const ids = Array.isArray(request.trackIds) ? request.trackIds.map((x) => trackId(x)) : [];
+        // Сайт шлёт trackIds строкой «id,id», старые вызовы — массивом.
+        const rawIds = Array.isArray(request.trackIds)
+          ? request.trackIds
+          : typeof request.trackIds === 'string'
+            ? request.trackIds.split(',')
+            : [];
+        const ids = rawIds
+          .map((x) => trackId(typeof x === 'string' ? x.trim() : x))
+          .filter(Boolean);
         if (ids.length === 1) lastKey = ids[0];
         if (!ids.some((k) => nativeId(k) && effectiveEnabled(k)))
           return Reflect.apply(originalBatch, this, args);

@@ -300,12 +300,17 @@ export function createPlaylist(options) {
   }
 
   async function api(path, init) {
-    const res = await fetchImpl(API + path, {
-      credentials: 'include',
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-      ...init,
-    });
+    let res;
+    try {
+      res = await fetchImpl(API + path, {
+        credentials: 'include',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        ...init,
+      });
+    } catch (e) {
+      throw new Error(`Нет связи с API Яндекс Музыки: ${errorText(e)}`, { cause: e });
+    }
     const text = await res.text();
     let data = null;
     try {
@@ -983,12 +988,22 @@ export function createPlaylist(options) {
     const timeoutError = () => new Error('Загрузка восстановленной версии прервана по таймауту');
     const abortReason = () => (external?.aborted ? abortedError() : timeoutError());
     try {
-      const res = await fetchImpl(url, {
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        cache: 'no-store',
-        signal: ctrl?.signal,
-      });
+      let res;
+      try {
+        res = await fetchImpl(url, {
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          cache: 'no-store',
+          signal: ctrl?.signal,
+        });
+      } catch (e) {
+        if (e?.name === 'AbortError') throw e;
+        throw new Error(
+          `Не удалось скачать восстановленную версию: ${errorText(e)}. ` +
+            'Обновите страницу (F5) и проверьте, что расширение включено.',
+          { cause: e },
+        );
+      }
       if (!res.ok) throw new Error('Не удалось скачать восстановленную версию');
       const size = Number(res.headers.get('content-length')) || 0;
       if (size > MAX_FILE) throw new Error('Файл слишком большой для загрузки');
@@ -1063,13 +1078,34 @@ export function createPlaylist(options) {
     }
     const form = new FormData();
     form.append('file', fileBlob, name);
-    const res = await fetchImpl(target, {
-      method: 'POST',
-      body: form,
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-    });
-    if (!res.ok) throw new Error(`Загрузка не удалась (${res.status})`);
+    const post = () =>
+      fetchImpl(target, {
+        method: 'POST',
+        body: form,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+      });
+    let res;
+    try {
+      res = await post();
+    } catch (e) {
+      // Обрыв соединения (Failed to fetch / ERR_CONNECTION_RESET) часто разовый:
+      // повтор в тот же upload-target безопасен, ugc-track-id уже выдан, а
+      // повторная загрузка того же файла отвечает 409 ALREADY_UPLOADED.
+      try {
+        res = await post();
+      } catch (retryError) {
+        throw new Error(`Не удалось отправить файл в Яндекс Музыку: ${errorText(e)}`, {
+          cause: retryError,
+        });
+      }
+    }
+    if (res.status === 409) {
+      const text = await res.text().catch(() => '');
+      if (!/ALREADY_UPLOADED/i.test(text)) throw new Error('Загрузка не удалась (409)');
+    } else if (!res.ok) {
+      throw new Error(`Загрузка не удалась (${res.status})`);
+    }
     log('track uploaded', record.id, trackId || '');
     return { trackId: trackId ? String(trackId) : '', name };
   }

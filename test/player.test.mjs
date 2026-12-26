@@ -179,6 +179,57 @@ function batchPlayer({
   return { player, proto, origBatch, instance: new FakeTransport() };
 }
 
+test('player: single v2 и legacy отдают контракт своего ресурса', async () => {
+  for (const v2 of [true, false]) {
+    const { proto, instance } = batchPlayer({ v2, catalogIds: ['111'] });
+    for (const trackId of [111, '111:555']) {
+      const res = await proto.getFileInfo.call(instance, { trackId, quality: 'hq' });
+      const field = v2 ? 'fileInfo' : 'downloadInfo';
+      assert.deepEqual(res[field], info('111', 'hq'), `${v2 ? 'v2' : 'legacy'} ${trackId}`);
+      assert.equal(res.responseTime, 0);
+      assert.equal(res.url, '');
+      assert.equal(res[v2 ? 'downloadInfo' : 'fileInfo'], undefined);
+      assert.equal(res.trackId, undefined, 'legacy не разворачивает downloadInfo наверх');
+    }
+  }
+});
+
+test('player: single неизвестный трек возвращает нативный ответ как есть', async () => {
+  for (const v2 of [true, false]) {
+    const { proto, instance } = batchPlayer({ v2, catalogIds: ['111'] });
+    const res = await proto.getFileInfo.call(instance, { trackId: 999 });
+    assert.equal(res, v2 ? 'resources/v2/file-info' : 'get-file-info');
+  }
+});
+
+test('player: batch принимает trackIds строкой через запятую, как шлёт сайт', async () => {
+  for (const v2 of [true, false]) {
+    const field = v2 ? 'fileInfos' : 'downloadInfos';
+    const { proto, instance } = batchPlayer({
+      v2,
+      catalogIds: ['111', '222'],
+      batchResult: { [field]: [{ trackId: 111, src: 'native' }], responseTime: 7 },
+    });
+    const res = await proto.getFileInfoBatch.call(instance, {
+      trackIds: '111, 222,333',
+      quality: 'hq',
+    });
+    assert.equal(res.responseTime, 7);
+    assert.deepEqual(
+      res[field].map((e) => e.trackId),
+      ['111', '222'],
+      `${field}: present заменён, missing из каталога дописан`,
+    );
+    assert.deepEqual(res[field][0], info('111', 'hq'));
+    assert.deepEqual(res[field][1], info('222', 'hq'));
+
+    const raw = { [field]: [{ trackId: '111', src: 'native' }] };
+    const empty = batchPlayer({ v2, catalogIds: ['111'], batchResult: raw });
+    const untouched = await empty.proto.getFileInfoBatch.call(empty.instance, { trackIds: '' });
+    assert.equal(untouched, raw, 'пустая строка не запускает замену');
+  }
+});
+
 test('player: batch v2 заменяет present, дописывает missing и хранит порядок', async () => {
   const { proto, instance } = batchPlayer({
     v2: true,

@@ -481,6 +481,70 @@ test('playlist: download читает поток с пределом и тайм
   assert.equal(env.calls.uploadUrl, 0, 'файл не уходит в загрузку');
 });
 
+test('playlist: обрыв сети при отправке файла повторяется один раз в тот же upload-target', async () => {
+  const env = environment();
+  const base = env.fetchImpl;
+  let attempts = 0;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).startsWith('https://upload.example/put')) {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError('Failed to fetch');
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.equal(attempts, 2, 'было две попытки отправки');
+  assert.equal(env.calls.uploadUrl, 1, 'повтор идёт в тот же адрес, без нового upload-url');
+});
+
+test('playlist: 409 ALREADY_UPLOADED после обрыва считается успехом', async () => {
+  const env = environment();
+  const base = env.fetchImpl;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).startsWith('https://upload.example/put')) {
+      return reply('{"result":"ALREADY_UPLOADED"}', { status: 409 });
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const result = await playlist.addTrack({ id: '111' });
+  assert.equal(result.ok, true);
+  assert.equal(result.trackId, '777');
+});
+
+test('playlist: двойной обрыв отправки и сетевой отказ скачивания дают понятные ошибки', async () => {
+  const env = environment();
+  const base = env.fetchImpl;
+  let attempts = 0;
+  env.fetchImpl = async (url, init = {}) => {
+    if (String(url).startsWith('https://upload.example/put')) {
+      attempts += 1;
+      throw new TypeError('Failed to fetch');
+    }
+    return base(url, init);
+  };
+  const playlist = createPlaylist(env);
+  const upload = await playlist.addTrack({ id: '111' });
+  assert.equal(upload.ok, false);
+  assert.equal(attempts, 2, 'повтор ровно один');
+  assert.match(upload.error, /Не удалось отправить файл/);
+  assert.match(upload.error, /Failed to fetch/);
+
+  const env2 = environment();
+  const base2 = env2.fetchImpl;
+  env2.fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('raw.githubusercontent.com')) throw new TypeError('Failed to fetch');
+    return base2(url, init);
+  };
+  const download = await createPlaylist(env2).addTrack({ id: '222' });
+  assert.equal(download.ok, false);
+  assert.match(download.error, /Не удалось скачать восстановленную версию/);
+  assert.match(download.error, /Failed to fetch/);
+  assert.equal(env2.calls.uploadUrl, 0, 'после отказа скачивания загрузка не начинается');
+});
+
 /** Среда с мутируемым составом «сервера» для clearAll. */
 function clearEnvironment(trackCount = 250) {
   const storage = memoryStorage({
